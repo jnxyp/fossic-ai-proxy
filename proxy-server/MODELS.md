@@ -28,3 +28,17 @@ Qwen 通用代理使用既有 `aliyun-sig` 新加坡上游；Qwen-MT 使用 `ali
 发布前备份线上配置和镜像，用候选配置验证 8 个代理的真实翻译，再只重建 `proxy-server`。配置与代码必须配套发布，不能只替换模型名。测试默认/加强档、SSE、占位符、术语、换行、CORS、长度限制；发布后查 Loki。保留旧配置和镜像用于回滚，但旧模型名是否仍受供应商支持须另行验证。
 
 官方资料：[Qwen 模型](https://www.alibabacloud.com/help/en/model-studio/models)、[GLM-5.3](https://docs.z.ai/guides/llm/glm-5.3)、[DeepSeek 更新](https://api-docs.deepseek.com/updates/)。
+
+## 新增翻译线路（2026-09-29）
+
+| 租户 | 默认代理 / 模型 | 重复请求加强代理 / 模型 |
+|---|---|---|
+| starsector_translate_openai | starsector-openai / gpt-6-sol，none | starsector-openai-thinking / gpt-6-astra，high |
+| starsector_translate_claude | starsector-claude / claude-opus-5-5，low | starsector-claude-thinking / claude-opus-5-5，high |
+| starsector_translate_gemini | starsector-gemini / gemini-3.8-flash，low | starsector-gemini-thinking / gemini-3.8-flash，high |
+
+三个新租户分别使用独立 Key，旧租户及其 Key 保留。仍通过 Key 唯一识别租户，客户端 model 由代理覆盖。同 Key、同 IP、相同 messages 在 600 秒内重复请求触发加强档。限制继承现有翻译租户：一条 user 消息、10000 字符、ParaTranz Origin/Referer；沿用生产提示词和术语表。
+
+OpenAI 与 Gemini 使用官方 Chat Completions 兼容接口，输出上限 16384；OpenAI 使用 max_completion_tokens，Gemini 使用 max_tokens。Claude 使用 protocol: anthropic，原生 Messages 请求的 output_config.effort 区分 low/high，max_tokens=16384。Claude 适配器仅支持纯文本翻译，过滤思考块，转换普通及流式输出、用量和停止原因；中途错误或缺少 message_stop 返回 SSE error，不伪造成功结束。Chat 流式响应先解压后转发。
+
+配置和真实密钥放在不入库的 config.yaml；config.yaml.example 提供完整占位符示例。配置加载会拒绝重复租户 Key。

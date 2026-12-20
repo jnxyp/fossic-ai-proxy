@@ -274,3 +274,7 @@ fossic-ai-proxy/
 ├── docker-compose.yml
 └── requirements.txt
 ```
+
+### Claude 原生协议及新增线路
+
+上游可选 `protocol: anthropic`，默认 `chat_completions`。Claude 适配纯文本、普通/流式输出和用量；客户端仍调用 `/v1/chat/completions`。OpenAI、Gemini 使用官方兼容接口。完整基础/加强档及独立租户见 [MODELS.md](MODELS.md)，配置样例见 [config.yaml.example](config.yaml.example)。租户 Key 必须唯一，重复 Key 会在启动时拒绝加载。

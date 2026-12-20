@@ -83,6 +83,8 @@ def inject(body: dict, tenant: TenantConfig, agent: AgentConfig | None = None) -
     result = {k: v for k, v in body.items() if k not in ("messages", "thinking", "model")}
     # agent.extra_body 优先（覆盖同名客户端字段）
     result.update(agent.extra_body)
+    if "max_completion_tokens" in agent.extra_body:
+        result.pop("max_tokens", None)
     # agent.model 强制覆盖
     result["model"] = agent.model
     result["messages"] = messages

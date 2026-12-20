@@ -63,6 +63,9 @@ def _json_to_sse_stream(json_resp: JSONResponse, agent: AgentConfig) -> Streamin
 async def forward(body: dict, tenant: TenantConfig, agent: AgentConfig | None = None) -> StreamingResponse | JSONResponse:
     effective = agent or tenant.agent
     upstream = effective.upstream
+    if upstream.protocol == "anthropic":
+        from anthropic_adapter import forward_anthropic
+        return await forward_anthropic(body, effective)
     headers = {
         "Authorization": f"Bearer {upstream.api_key}",
         "Content-Type": "application/json",
@@ -114,7 +117,7 @@ async def _stream_response(url: str, headers: dict, body: dict, agent: AgentConf
     async def gen():
         try:
             yield _meta_sse_chunk(agent)
-            async for chunk in resp.aiter_raw():
+            async for chunk in resp.aiter_bytes():
                 if chunk:
                     yield chunk
         finally:

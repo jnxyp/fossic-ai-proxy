@@ -20,6 +20,7 @@ class UpstreamConfig:
     url: str
     api_key: str
     available_models: list[str]
+    protocol: str = "chat_completions"
 
 
 @dataclass
@@ -90,7 +91,10 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             url=u["url"],
             api_key=u["api_key"],
             available_models=u.get("available_models", []),
+            protocol=u.get("protocol", "chat_completions"),
         )
+        if cfg.protocol not in ("chat_completions", "anthropic"):
+            raise ValueError("Unsupported upstream protocol")
         upstreams[cfg.id] = cfg
 
     agents: dict[str, AgentConfig] = {}
@@ -155,6 +159,8 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             tenant.upgrade_agent = agents[upgrade_agent_id]
 
         for key in keys:
+            if key in tenants:
+                raise ValueError("Tenant API keys must be unique")
             tenants[key] = tenant
 
     log.info(f"loaded {len(tenants)} tenant(s), {len(agents)} agent(s), "
