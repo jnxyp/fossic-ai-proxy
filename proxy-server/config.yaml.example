@@ -38,6 +38,12 @@ upstreams:
       - gemini-4-neon
       - gemini-4-carbon
 
+  - id: moonshot-cn
+    url: https://api.moonshot.cn/v1/chat/completions
+    api_key: REPLACE_WITH_MOONSHOT_API_KEY
+    available_models:
+      - kimi-k3.1-pro
+
 models:
   - id: qwen4-max
     upstream_id: aliyun-sig
@@ -123,6 +129,17 @@ models:
     glossary_file: starsector-terms.json
     thinking_mode: gemini_effort
     allowed_reasoning_efforts: [low, medium, high]
+    default_reasoning_effort: high
+    max_tokens_field: max_tokens
+    default_max_tokens: 16384
+
+  - id: kimi-k3.1-pro
+    upstream_id: moonshot-cn
+    upstream_model: kimi-k3.1-pro
+    owned_by: moonshot
+    system_prompt_file: starsector-zh.txt
+    glossary_file: starsector-terms.json
+    thinking_mode: kimi_effort
     default_reasoning_effort: high
     max_tokens_field: max_tokens
     default_max_tokens: 16384

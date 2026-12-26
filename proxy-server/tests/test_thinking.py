@@ -83,3 +83,19 @@ def test_none_mode_strips_all_thinking_fields():
     }
     assert apply_thinking(payload, model, "high") is None
     assert payload == {}
+
+
+def test_kimi_effort_supports_none_low_high_max():
+    model = make_model(thinking_mode="kimi_effort", default_reasoning_effort="high")
+    for effort in ("none", "low", "high", "max"):
+        payload = {}
+        assert apply_thinking(payload, model, effort) == effort
+        assert payload == {"reasoning_effort": effort}
+
+    payload_default = {}
+    assert apply_thinking(payload_default, model, None) == "high"
+    assert payload_default == {"reasoning_effort": "high"}
+
+    with pytest.raises(OpenAIHTTPError) as exc:
+        apply_thinking({}, model, "xhigh")
+    assert exc.value.status_code == 400

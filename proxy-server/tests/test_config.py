@@ -107,6 +107,7 @@ def test_example_config_is_valid():
         "gpt-6.3-astra",
         "gemini-4-neon",
         "gemini-4-carbon",
+        "kimi-k3.1-pro",
     }
     assert "anthropic-main" not in cfg.upstreams
     assert cfg.log_level == "info"

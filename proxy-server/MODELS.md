@@ -13,6 +13,7 @@
 | `gpt-6.3-astra` | `openai-main` | OpenAI Chat Completions | `openai_effort` | `low`, `medium`, `high`, `xhigh` | `high` | 不支持 `none`；使用 `max_completion_tokens` |
 | `gemini-4-neon` | `google-main` | OpenAI 兼容 | `gemini_effort` | `low`, `medium`, `high`, `xhigh` | `high` | 官方 `v1beta/openai/chat/completions` |
 | `gemini-4-carbon` | `google-main` | OpenAI 兼容 | `gemini_effort` | `low`, `medium`, `high` | `high` | 官方 `v1beta/openai/chat/completions` |
+| `kimi-k3.1-pro` | `moonshot-cn` | OpenAI 兼容 | `kimi_effort` | `none`, `low`, `high`, `max` | `high` | Moonshot 官方 `https://api.moonshot.cn/v1/chat/completions` |
 
 对模型传不支持的 `reasoning_effort` 会返回 `HTTP 400`（错误码 `unsupported_reasoning_effort`）并列出可用值。
 

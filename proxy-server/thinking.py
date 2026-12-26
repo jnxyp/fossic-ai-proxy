@@ -14,6 +14,7 @@ THINKING_MODE_ALLOWED_EFFORTS: dict[str, tuple[str, ...]] = {
     "glm_always_on": ("low", "high", "max"),
     "openai_effort": ("low", "medium", "high", "xhigh"),
     "gemini_effort": ("low", "medium", "high", "xhigh"),
+    "kimi_effort": ("none", "low", "high", "max"),
 }
 
 RAW_THINKING_KEYS = (
@@ -88,7 +89,7 @@ def apply_thinking(payload: dict, model: ModelConfig, requested: object) -> str 
     elif mode == "glm_always_on":
         payload["thinking"] = {"type": "enabled"}
         payload["reasoning_effort"] = effort
-    elif mode in ("openai_effort", "gemini_effort"):
+    elif mode in ("openai_effort", "gemini_effort", "kimi_effort"):
         payload["reasoning_effort"] = effort
 
     return effort
