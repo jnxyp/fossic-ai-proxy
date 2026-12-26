@@ -23,8 +23,43 @@ def inject(body: dict, model: ModelConfig, limits: LimitsConfig) -> tuple[dict, 
             code="invalid_messages",
         )
 
+    for idx, msg in enumerate(raw_messages):
+        if not isinstance(msg, dict) or not isinstance(msg.get("role"), str):
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=f"Message at index {idx} must be an object with a string 'role'.",
+                error_type="invalid_request_error",
+                code="invalid_messages",
+            )
+        if not isinstance(msg.get("content"), str):
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=f"Message at index {idx} must have plain text string 'content'.",
+                error_type="invalid_request_error",
+                code="unsupported_content_type",
+            )
+
+    if "n" in body and body["n"] is not None:
+        n_val = body["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int) or n_val != 1:
+            raise OpenAIHTTPError(
+                status_code=400,
+                message="Parameter 'n' must be 1 for this translation proxy.",
+                error_type="invalid_request_error",
+                code="unsupported_parameter",
+            )
+
+    for key in ("tools", "functions", "tool_choice", "function_call"):
+        if body.get(key):
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=f"Parameter '{key}' is not supported by this translation proxy.",
+                error_type="invalid_request_error",
+                code="unsupported_parameter",
+            )
+
     if limits.max_user_messages is not None:
-        user_msg_count = sum(1 for m in raw_messages if isinstance(m, dict) and m.get("role") == "user")
+        user_msg_count = sum(1 for m in raw_messages if m.get("role") == "user")
         if user_msg_count > limits.max_user_messages:
             raise OpenAIHTTPError(
                 status_code=400,
@@ -34,11 +69,7 @@ def inject(body: dict, model: ModelConfig, limits: LimitsConfig) -> tuple[dict, 
             )
 
     if limits.max_chars is not None:
-        total_chars = sum(
-            len(m.get("content", ""))
-            for m in raw_messages
-            if isinstance(m, dict) and isinstance(m.get("content"), str)
-        )
+        total_chars = sum(len(m["content"]) for m in raw_messages)
         if total_chars > limits.max_chars:
             raise OpenAIHTTPError(
                 status_code=400,
@@ -47,7 +78,7 @@ def inject(body: dict, model: ModelConfig, limits: LimitsConfig) -> tuple[dict, 
                 code="request_too_long",
             )
 
-    messages = [dict(m) for m in raw_messages if isinstance(m, dict) and m.get("role") != "system"]
+    messages = [dict(m) for m in raw_messages if m.get("role") != "system"]
 
     glossary_system_text: str | None = None
     glossary_terms: list[dict] | None = None
@@ -103,7 +134,7 @@ def inject(body: dict, model: ModelConfig, limits: LimitsConfig) -> tuple[dict, 
             "terms": glossary_terms,
         }
 
-    # Normalize max_tokens vs max_completion_tokens
+    # Normalize and enforce hard cap on max_tokens vs max_completion_tokens
     other_tokens_field = (
         "max_tokens" if model.max_tokens_field == "max_completion_tokens" else "max_completion_tokens"
     )
@@ -112,6 +143,23 @@ def inject(body: dict, model: ModelConfig, limits: LimitsConfig) -> tuple[dict, 
         requested_tokens = result.get(other_tokens_field)
     result.pop(other_tokens_field, None)
     if requested_tokens is not None:
+        if isinstance(requested_tokens, bool) or not isinstance(requested_tokens, int) or requested_tokens < 1:
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=f"'{model.max_tokens_field}' must be a positive integer.",
+                error_type="invalid_request_error",
+                code="invalid_max_tokens",
+            )
+        if model.default_max_tokens is not None and requested_tokens > model.default_max_tokens:
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=(
+                    f"Requested output limit {requested_tokens} exceeds maximum allowed "
+                    f"{model.default_max_tokens} for model '{model.id}'."
+                ),
+                error_type="invalid_request_error",
+                code="max_tokens_exceeded",
+            )
         result[model.max_tokens_field] = requested_tokens
     elif model.default_max_tokens is not None:
         result[model.max_tokens_field] = model.default_max_tokens

@@ -17,6 +17,21 @@
 
 对模型传不支持的 `reasoning_effort` 会返回 `HTTP 400`（错误码 `unsupported_reasoning_effort`）并列出可用值。
 
+## 防滥用校验
+
+所有错误均以 OpenAI 格式返回（`{"error": {"message", "type", "code"}}`）：
+
+| 错误码 | 状态码 | 触发条件 |
+|---|---|---|
+| `invalid_api_key` | 401 | 缺少或无效的 Bearer Key |
+| `referer_not_allowed` | 403 | Referer 不在 `limits.allowed_referers` 前缀列表 |
+| `too_many_messages` | 400 | `role=user` 消息数超过 `limits.max_user_messages` |
+| `request_too_long` | 400 | 所有消息文本总长超过 `limits.max_chars` |
+| `unsupported_content_type` | 400 | 消息 `content` 非纯文本字符串（拦截数组/多模态绕过） |
+| `invalid_max_tokens` | 400 | `max_tokens` / `max_completion_tokens` 非正整数 |
+| `max_tokens_exceeded` | 400 | 请求输出上限超过模型配置的 `default_max_tokens`（当前通用模型均为 `16384`） |
+| `unsupported_parameter` | 400 | 传入 `n != 1`，或传入 `tools`、`functions`、`tool_choice`、`function_call` |
+
 ## 缓存与思考标注
 
 - 缓存键在完成系统提示词注入、术语匹配与注入、模型路由、`extra_body` 合并、`max_tokens`/`max_completion_tokens` 与 `reasoning_effort` 归一化**之后**计算。
