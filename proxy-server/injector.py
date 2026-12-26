@@ -1,68 +1,108 @@
 from __future__ import annotations
 
-from fastapi import HTTPException
+from config import LimitsConfig, ModelConfig
+from errors import OpenAIHTTPError
+from thinking import RAW_THINKING_KEYS, apply_thinking
 
-from config import AgentConfig, TenantConfig
 
-
-def inject(body: dict, tenant: TenantConfig, agent: AgentConfig | None = None) -> dict:
+def inject(body: dict, model: ModelConfig, limits: LimitsConfig) -> tuple[dict, str | None]:
     """
-    1. 校验请求限制（消息数、字符数）
-    2. 移除所有 role=system 的 message
-    3. 注入 agent 的 system_prompt 和 glossary
-       - glossary_mode="system_message"（默认）：注入为 system message
-       - glossary_mode="translation_options"：注入为 translation_options.terms 列表
-    4. 强制使用 agent.model，合并 agent.extra_body（agent 优先）
-    返回修改后的 body（浅拷贝，messages 列表为新对象）
+    1. Validate request limits (user message count, total char count).
+    2. Strip all client role=system messages.
+    3. Inject model system_prompt and matched glossary terms.
+    4. Merge model.extra_body, normalize max_tokens field and reasoning_effort.
+    5. Force upstream_model.
+    Returns (upstream_body, effective_reasoning_effort).
     """
-    agent = agent or tenant.agent
-    raw_messages = body.get("messages", [])
+    raw_messages = body.get("messages")
+    if not isinstance(raw_messages, list) or not raw_messages:
+        raise OpenAIHTTPError(
+            status_code=400,
+            message="messages must be a non-empty list.",
+            error_type="invalid_request_error",
+            code="invalid_messages",
+        )
 
-    if tenant.max_user_messages is not None:
+    for idx, msg in enumerate(raw_messages):
+        if not isinstance(msg, dict) or not isinstance(msg.get("role"), str):
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=f"Message at index {idx} must be an object with a string 'role'.",
+                error_type="invalid_request_error",
+                code="invalid_messages",
+            )
+        if not isinstance(msg.get("content"), str):
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=f"Message at index {idx} must have plain text string 'content'.",
+                error_type="invalid_request_error",
+                code="unsupported_content_type",
+            )
+
+    if "n" in body and body["n"] is not None:
+        n_val = body["n"]
+        if isinstance(n_val, bool) or not isinstance(n_val, int) or n_val != 1:
+            raise OpenAIHTTPError(
+                status_code=400,
+                message="Parameter 'n' must be 1 for this translation proxy.",
+                error_type="invalid_request_error",
+                code="unsupported_parameter",
+            )
+
+    for key in ("tools", "functions", "tool_choice", "function_call"):
+        if body.get(key):
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=f"Parameter '{key}' is not supported by this translation proxy.",
+                error_type="invalid_request_error",
+                code="unsupported_parameter",
+            )
+
+    if limits.max_user_messages is not None:
         user_msg_count = sum(1 for m in raw_messages if m.get("role") == "user")
-        if user_msg_count > tenant.max_user_messages:
-            raise HTTPException(
+        if user_msg_count > limits.max_user_messages:
+            raise OpenAIHTTPError(
                 status_code=400,
-                detail=f"Too many user messages: {user_msg_count} (max {tenant.max_user_messages}).",
+                message=f"Too many user messages: {user_msg_count} (max {limits.max_user_messages}).",
+                error_type="invalid_request_error",
+                code="too_many_messages",
             )
 
-    if tenant.max_chars is not None:
-        total_chars = sum(len(m.get("content", "")) for m in raw_messages if isinstance(m.get("content"), str))
-        if total_chars > tenant.max_chars:
-            raise HTTPException(
+    if limits.max_chars is not None:
+        total_chars = sum(len(m["content"]) for m in raw_messages)
+        if total_chars > limits.max_chars:
+            raise OpenAIHTTPError(
                 status_code=400,
-                detail=f"Request too long: {total_chars} chars (max {tenant.max_chars}).",
+                message=f"Request too long: {total_chars} chars (max {limits.max_chars}).",
+                error_type="invalid_request_error",
+                code="request_too_long",
             )
 
-    messages = [m for m in raw_messages if m.get("role") != "system"]
+    messages = [dict(m) for m in raw_messages if m.get("role") != "system"]
 
-    # Glossary injection - compute content regardless of position
     glossary_system_text: str | None = None
     glossary_terms: list[dict] | None = None
-    if agent.glossary:
+    if model.glossary:
         user_text = " ".join(
-            m["content"] for m in messages
+            m["content"]
+            for m in messages
             if m.get("role") == "user" and isinstance(m.get("content"), str)
         )
-        matches = agent.glossary.find_matches(user_text)
+        matches = model.glossary.find_matches(user_text)
         if matches:
-            if agent.glossary_mode == "translation_options":
-                # qwen-mt mode: build {source, target} pairs (include all variant forms)
+            if model.glossary_mode == "translation_options":
                 seen: set[str] = set()
                 glossary_terms = []
-                for t in matches:
-                    for form in t.all_forms():
+                for term in matches:
+                    for form in term.all_forms():
                         if form not in seen:
-                            glossary_terms.append({"source": form, "target": t.chinese})
+                            glossary_terms.append({"source": form, "target": term.chinese})
                             seen.add(form)
             else:
-                # Standard mode: inject matched terms as a system message (position will be determined below)
-                glossary_system_text = agent.glossary.build_system_message(matches)
+                glossary_system_text = model.glossary.build_system_message(matches)
 
-    # Insert system_prompt + glossary based on position
-    if agent.system_prompt_position == "user_prefix":
-        # Prepend to first user message
-        parts = [p for p in [agent.system_prompt, glossary_system_text] if p]
+    if model.system_prompt_position == "user_prefix":
+        parts = [p for p in (model.system_prompt, glossary_system_text) if p]
         if parts:
             prefix = "\n\n".join(parts)
             for i, msg in enumerate(messages):
@@ -70,45 +110,63 @@ def inject(body: dict, tenant: TenantConfig, agent: AgentConfig | None = None) -
                     messages[i] = {**msg, "content": f"{prefix}\n\n{msg['content']}"}
                     break
             else:
-                # No user message found - fallback to system message
-                if agent.system_prompt:
-                    messages = [{"role": "system", "content": agent.system_prompt}] + messages
+                messages = [{"role": "system", "content": prefix}] + messages
     else:
-        # Default "system" mode: merge system_prompt + glossary into a single system message
-        parts = [p for p in [agent.system_prompt, glossary_system_text] if p]
+        parts = [p for p in (model.system_prompt, glossary_system_text) if p]
         if parts:
             messages = [{"role": "system", "content": "\n\n".join(parts)}] + messages
 
-    # 从客户端 body 复制其他字段，排除 messages / thinking / model
-    result = {k: v for k, v in body.items() if k not in ("messages", "thinking", "model")}
-    # agent.extra_body 优先（覆盖同名客户端字段）
-    result.update(agent.extra_body)
-    if "max_completion_tokens" in agent.extra_body:
-        result.pop("max_tokens", None)
-    # agent.model 强制覆盖
-    result["model"] = agent.model
-    result["messages"] = messages
+    excluded = {"messages", "model", *RAW_THINKING_KEYS}
+    result = {k: v for k, v in body.items() if k not in excluded}
 
-    # 将匹配到的术语追加进 translation_options.terms
+    # Merge static extra_body defaults (model config wins on conflicts)
+    for k, v in model.extra_body.items():
+        if k == "translation_options" and isinstance(v, dict):
+            merged_to = dict(result.get("translation_options") or {})
+            merged_to.update(v)
+            result["translation_options"] = merged_to
+        else:
+            result[k] = v
+
     if glossary_terms is not None:
-        result["translation_options"] = {**result.get("translation_options", {}), "terms": glossary_terms}
+        result["translation_options"] = {
+            **dict(result.get("translation_options") or {}),
+            "terms": glossary_terms,
+        }
 
-    # Native thinking configuration (DeepSeek / GLM) wins over client switches.
-    if "thinking" in agent.extra_body:
-        result.pop("enable_thinking", None)
-    elif agent.enable_thinking is not None:
-        result["enable_thinking"] = agent.enable_thinking
-    else:
-        thinking = body.get("thinking")
-        if isinstance(thinking, dict):
-            result["enable_thinking"] = thinking.get("type") == "enabled"
-        elif "enable_thinking" in body:
-            result["enable_thinking"] = body["enable_thinking"]
+    # Normalize and enforce hard cap on max_tokens vs max_completion_tokens
+    other_tokens_field = (
+        "max_tokens" if model.max_tokens_field == "max_completion_tokens" else "max_completion_tokens"
+    )
+    requested_tokens = result.get(model.max_tokens_field)
+    if requested_tokens is None:
+        requested_tokens = result.get(other_tokens_field)
+    result.pop(other_tokens_field, None)
+    if requested_tokens is not None:
+        if isinstance(requested_tokens, bool) or not isinstance(requested_tokens, int) or requested_tokens < 1:
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=f"'{model.max_tokens_field}' must be a positive integer.",
+                error_type="invalid_request_error",
+                code="invalid_max_tokens",
+            )
+        if model.default_max_tokens is not None and requested_tokens > model.default_max_tokens:
+            raise OpenAIHTTPError(
+                status_code=400,
+                message=(
+                    f"Requested output limit {requested_tokens} exceeds maximum allowed "
+                    f"{model.default_max_tokens} for model '{model.id}'."
+                ),
+                error_type="invalid_request_error",
+                code="max_tokens_exceeded",
+            )
+        result[model.max_tokens_field] = requested_tokens
+    elif model.default_max_tokens is not None:
+        result[model.max_tokens_field] = model.default_max_tokens
 
-    # Qwen does not accept a budget and reasoning effort together.
-    if "reasoning_effort" in agent.extra_body:
-        result.pop("thinking_budget", None)
-    elif "thinking_budget" in agent.extra_body:
-        result.pop("reasoning_effort", None)
+    # Normalize thinking / reasoning_effort
+    effective_effort = apply_thinking(result, model, body.get("reasoning_effort"))
 
-    return result
+    result["model"] = model.upstream_model
+    result["messages"] = messages
+    return result, effective_effort

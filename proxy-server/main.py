@@ -1,199 +1,367 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import db
-import upgrade
-from config import AppConfig, TenantConfig, load_config
+from cache import ResponseCache, compute_cache_key
+from config import ApiKeyConfig, AppConfig, load_config
+from errors import OpenAIHTTPError, error_response
 from injector import inject
 from logger import get_logger, set_level
-from proxy import forward, _parse_sse_content
+from proxy import _usage_tokens, forward, serve_cached
 
 log = get_logger()
 
 app_config: AppConfig | None = None
-bearer = HTTPBearer()
+response_cache: ResponseCache | None = None
+bearer = HTTPBearer(auto_error=False)
+_SERVER_START_TS = int(time.time())
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global app_config
+    global app_config, response_cache
     db.init_db()
     app_config = load_config("config.yaml")
     set_level(app_config.log_level)
-    tenant_count = len({t.name for t in app_config.tenants.values()})
-    log.info(f"loaded {tenant_count} tenant(s), {len(app_config.agents)} agent(s), "
-             f"{len(app_config.upstreams)} upstream(s), log_level={app_config.log_level.upper()}")
+    response_cache = ResponseCache(app_config.cache)
     yield
 
 
 app = FastAPI(title="fossic-ai-proxy", lifespan=lifespan)
 
 
-def get_tenant(credentials: HTTPAuthorizationCredentials = Depends(bearer)) -> TenantConfig:
-    tenant = app_config.tenants.get(credentials.credentials)
-    if tenant is None:
-        raise HTTPException(status_code=401, detail="Invalid API key.")
-    return tenant
-
-
-def _cors_headers(origin: str, tenant: TenantConfig) -> dict:
-    if origin and origin in tenant.cors_origins:
+def _cors_headers(origin: str) -> dict[str, str]:
+    if app_config is None or not origin:
+        return {}
+    if origin in app_config.limits.cors_origins:
         return {
             "Access-Control-Allow-Origin": origin,
-            "Access-Control-Allow-Methods": "POST, OPTIONS",
-            "Access-Control-Allow-Headers": "Authorization, Content-Type",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, Cache-Control",
+            "Access-Control-Expose-Headers": "X-Cache",
             "Vary": "Origin",
         }
     return {}
 
 
-def _error_cors_headers(request: Request) -> dict:
-    if request.url.path != "/v1/chat/completions" or app_config is None:
-        return {}
-    origin = request.headers.get("origin", "")
-    scheme, _, key = request.headers.get("authorization", "").partition(" ")
-    tenant = app_config.tenants.get(key) if scheme.lower() == "bearer" else None
-    if tenant is not None:
-        return _cors_headers(origin, tenant)
-    # Authentication failures have no tenant; use the same allowlist as preflight.
-    for tenant in app_config.tenants.values():
-        headers = _cors_headers(origin, tenant)
-        if headers:
-            return headers
-    return {}
+def get_api_key(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> ApiKeyConfig:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise OpenAIHTTPError(
+            status_code=401,
+            message="Missing or invalid Authorization header.",
+            error_type="authentication_error",
+            code="invalid_api_key",
+        )
+    if app_config is None:
+        raise OpenAIHTTPError(500, "Server not initialized.", "server_error")
+    api_key = app_config.api_keys.get(credentials.credentials)
+    if api_key is None:
+        raise OpenAIHTTPError(
+            status_code=401,
+            message="Invalid API key.",
+            error_type="authentication_error",
+            code="invalid_api_key",
+        )
+    return api_key
+
+
+@app.exception_handler(OpenAIHTTPError)
+async def openai_http_error(request: Request, exc: OpenAIHTTPError):
+    return error_response(
+        status_code=exc.status_code,
+        message=exc.message,
+        error_type=exc.error_type,
+        code=exc.code,
+        headers=_cors_headers(request.headers.get("origin", "")),
+    )
 
 
 @app.exception_handler(StarletteHTTPException)
-async def http_error(request: Request, exc: StarletteHTTPException):
-    response = await http_exception_handler(request, exc)
-    response.headers.update(_error_cors_headers(request))
-    return response
+async def starlette_http_error(request: Request, exc: StarletteHTTPException):
+    return error_response(
+        status_code=exc.status_code,
+        message=str(exc.detail),
+        error_type="invalid_request_error",
+        headers=_cors_headers(request.headers.get("origin", "")),
+    )
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
-    response = await request_validation_exception_handler(request, exc)
-    response.headers.update(_error_cors_headers(request))
-    return response
+    return error_response(
+        status_code=400,
+        message="Invalid request payload.",
+        error_type="invalid_request_error",
+        headers=_cors_headers(request.headers.get("origin", "")),
+    )
 
 
 @app.exception_handler(Exception)
 async def internal_error(request: Request, exc: Exception):
-    return JSONResponse(
+    log.error(f"unhandled exception: {type(exc).__name__}: {exc}")
+    return error_response(
         status_code=500,
-        content={"detail": "Internal Server Error"},
-        headers=_error_cors_headers(request),
+        message="Internal Server Error",
+        error_type="server_error",
+        headers=_cors_headers(request.headers.get("origin", "")),
     )
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok"}
+
+
+def _preflight(request: Request) -> Response:
+    origin = request.headers.get("origin", "")
+    headers = _cors_headers(origin)
+    if headers:
+        headers["Access-Control-Max-Age"] = "86400"
+        return Response(status_code=204, headers=headers)
+    return Response(status_code=403)
 
 
 @app.options("/v1/chat/completions")
 async def chat_completions_preflight(request: Request):
-    origin = request.headers.get("origin", "")
-    allowed = any(origin in t.cors_origins for t in app_config.tenants.values())
-    if allowed:
-        return Response(status_code=204, headers={
-            "Access-Control-Allow-Origin": origin,
-            "Access-Control-Allow-Methods": "POST, OPTIONS",
-            "Access-Control-Allow-Headers": "Authorization, Content-Type",
-            "Access-Control-Max-Age": "86400",
-            "Vary": "Origin",
-        })
-    return Response(status_code=403)
+    return _preflight(request)
+
+
+@app.options("/v1/models")
+@app.options("/models")
+async def models_preflight(request: Request):
+    return _preflight(request)
+
+
+@app.get("/v1/models")
+@app.get("/models")
+async def list_models(
+    request: Request,
+    api_key: ApiKeyConfig = Depends(get_api_key),
+):
+    data = [
+        {
+            "id": model.id,
+            "object": "model",
+            "created": _SERVER_START_TS,
+            "owned_by": model.owned_by,
+        }
+        for model in app_config.models.values()
+    ]
+    return JSONResponse(
+        content={"object": "list", "data": data},
+        status_code=200,
+        headers=_cors_headers(request.headers.get("origin", "")),
+    )
 
 
 @app.post("/v1/chat/completions")
-async def chat_completions(request: Request, tenant: TenantConfig = Depends(get_tenant)):
-    used_key = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-
-    if tenant.allowed_referers:
+async def chat_completions(
+    request: Request,
+    api_key: ApiKeyConfig = Depends(get_api_key),
+):
+    limits = app_config.limits
+    if limits.allowed_referers:
         referer = request.headers.get("referer", "")
-        if not any(referer.startswith(r) for r in tenant.allowed_referers):
-            log.warning(f"[{tenant.name}] blocked: referer='{referer}'")
-            raise HTTPException(status_code=403, detail="Referer not allowed.")
-
-    body = await request.json()
-
-    effective_agent = tenant.agent
-    if tenant.upgrade_agent:
-        client_ip: str | None = None
-        if tenant.upgrade_use_ip:
-            xff = request.headers.get("x-forwarded-for", "")
-            client_ip = xff.split(",")[0].strip() if xff else (request.client.host if request.client else None)
-        if upgrade.check_and_record(used_key, body.get("messages", []), tenant.upgrade_window, client_ip):
-            effective_agent = tenant.upgrade_agent
-            log.info(f"[{tenant.name}] repeat request within {tenant.upgrade_window}s -> upgrade to {tenant.upgrade_agent_id}")
+        if not any(referer.startswith(prefix) for prefix in limits.allowed_referers):
+            log.warning(f"[{api_key.name}] blocked referer")
+            raise OpenAIHTTPError(
+                status_code=403,
+                message="Referer not allowed.",
+                error_type="permission_error",
+                code="referer_not_allowed",
+            )
 
     try:
-        modified_body = inject(body, tenant, effective_agent)
-    except HTTPException as e:
-        log.warning(f"[{tenant.name}] rejected: {e.detail}")
-        raise
+        body = await request.json()
+    except Exception:
+        raise OpenAIHTTPError(400, "Invalid JSON body.", "invalid_request_error", "invalid_json")
 
-    model = modified_body.get("model", "?")
-    user_msgs = [m for m in body.get("messages", []) if m.get("role") == "user"]
-    input_chars = sum(len(m.get("content", "")) for m in body.get("messages", []) if isinstance(m.get("content"), str))
-    is_stream = modified_body.get("stream", False)
+    if not isinstance(body, dict):
+        raise OpenAIHTTPError(400, "Request body must be a JSON object.", "invalid_request_error")
 
-    log.info(f"[{tenant.name}] -> {tenant.agent_id}/{model} | msgs={len(user_msgs)} chars={input_chars} stream={is_stream}")
-    log.debug(f"[{tenant.name}] received body")
-    log.debug(json.dumps(body, ensure_ascii=False))
-    log.debug(f"[{tenant.name}] injected body")
-    log.debug(json.dumps(modified_body, ensure_ascii=False))
+    requested_model = body.get("model")
+    if not isinstance(requested_model, str) or not requested_model.strip():
+        raise OpenAIHTTPError(
+            status_code=400,
+            message="Missing required 'model' field.",
+            error_type="invalid_request_error",
+            code="missing_model",
+        )
+    model_id = requested_model.strip()
+    model = app_config.models.get(model_id)
+    if model is None:
+        raise OpenAIHTTPError(
+            status_code=404,
+            message=f"Model '{model_id}' not found. Available models: {', '.join(app_config.models)}.",
+            error_type="invalid_request_error",
+            code="model_not_found",
+        )
 
-    t0 = time.monotonic()
-    response = await forward(modified_body, tenant, effective_agent)
-    elapsed = time.monotonic() - t0
+    upstream_body, effective_effort = inject(body, model, limits)
+    client_stream = bool(body.get("stream", False))
+    stream_options = body.get("stream_options")
+    include_usage = bool(
+        isinstance(stream_options, dict) and stream_options.get("include_usage")
+    )
 
-    log.info(f"[{tenant.name}] <- {tenant.agent_id}/{model} | {elapsed:.2f}s")
+    input_chars = sum(
+        len(m.get("content", ""))
+        for m in body.get("messages", [])
+        if isinstance(m, dict) and isinstance(m.get("content"), str)
+    )
+    cache_control = request.headers.get("cache-control", "").lower()
+    bypass_cache_read = "no-cache" in cache_control
 
+    cache_key = compute_cache_key(upstream_body)
     origin = request.headers.get("origin", "")
-    cors = _cors_headers(origin, tenant)
+    cors = _cors_headers(origin)
+    t0 = time.monotonic()
 
-    if isinstance(response, StreamingResponse):
-        original_iter = response.body_iterator
+    def attach_cors(resp: Response) -> Response:
+        for k, v in cors.items():
+            resp.headers[k] = v
+        return resp
 
-        async def counting_stream():
-            output_chars = 0
-            stream_start = time.monotonic()
-            try:
-                async for chunk in original_iter:
-                    if isinstance(chunk, bytes):
-                        output_chars += len(_parse_sse_content(chunk))
-                    yield chunk
-            finally:
-                elapsed_ms = int((time.monotonic() - stream_start) * 1000)
-                asyncio.create_task(asyncio.to_thread(
-                    db.log_request, tenant.name, used_key, model,
-                    True, input_chars, output_chars, elapsed_ms, 200,
-                ))
+    def log_usage(
+        cache_hit: bool,
+        output_chars: int | None,
+        status_code: int,
+        usage: dict | None,
+    ) -> None:
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        pt, ct = _usage_tokens(usage)
+        asyncio.create_task(
+            asyncio.to_thread(
+                db.log_request,
+                api_key.name,
+                api_key.key,
+                model.id,
+                client_stream,
+                input_chars,
+                output_chars,
+                elapsed_ms,
+                status_code,
+                cache_hit,
+                effective_effort,
+                pt,
+                ct,
+            )
+        )
 
-        response = StreamingResponse(counting_stream(), media_type="text/event-stream")
-    else:
-        # Non-streaming: parse output chars from response body
+    if response_cache is not None and response_cache.config.enabled:
+        if not bypass_cache_read:
+            cached = response_cache.get(cache_key)
+            if cached is not None:
+                log.info(
+                    f"[{api_key.name}] HIT {model.id} effort={effective_effort} "
+                    f"stream={client_stream} key={cache_key[:12]}"
+                )
+                log_usage(True, len(cached.content), 200, cached.usage)
+                return attach_cors(serve_cached(cached, client_stream, include_usage))
+
+        # Singleflight prevents duplicate concurrent upstream calls for the same key.
+        sf_cm = response_cache.singleflight(cache_key)
+        await sf_cm.__aenter__()
+        release_in_stream = False
         try:
-            data = json.loads(response.body)
-            content = (data.get("choices", [{}])[0].get("message", {}).get("content") or "")
-            output_chars = len(content) if isinstance(content, str) else 0
-        except Exception:
-            output_chars = None
-        elapsed_ms = int(elapsed * 1000)
-        asyncio.create_task(asyncio.to_thread(
-            db.log_request, tenant.name, used_key, model,
-            False, input_chars, output_chars, elapsed_ms, 200,
-        ))
+            if not bypass_cache_read:
+                cached = response_cache.get(cache_key)
+                if cached is not None:
+                    log.info(
+                        f"[{api_key.name}] HIT(sf) {model.id} effort={effective_effort} "
+                        f"stream={client_stream} key={cache_key[:12]}"
+                    )
+                    log_usage(True, len(cached.content), 200, cached.usage)
+                    return attach_cors(serve_cached(cached, client_stream, include_usage))
 
-    for k, v in cors.items():
-        response.headers[k] = v
+            log.info(
+                f"[{api_key.name}] MISS {model.id}->{model.upstream.id}/{model.upstream_model} "
+                f"effort={effective_effort} stream={client_stream} chars={input_chars}"
+            )
 
-    return response
+            def on_complete(
+                content: str,
+                reasoning_content: str,
+                finish_reason: str | None,
+                usage: dict | None,
+                ok: bool,
+                status_code: int,
+            ) -> None:
+                if ok and finish_reason == "stop" and content:
+                    response_cache.put(
+                        cache_key=cache_key,
+                        model_id=model.id,
+                        upstream_model=model.upstream_model,
+                        reasoning_effort=effective_effort,
+                        content=content,
+                        reasoning_content=reasoning_content,
+                        finish_reason=finish_reason,
+                        usage=usage,
+                    )
+                log_usage(False, len(content) if content else 0, status_code, usage)
+
+            resp = await forward(
+                upstream_body=upstream_body,
+                model=model,
+                reasoning_effort=effective_effort,
+                client_stream=client_stream,
+                include_usage=include_usage,
+                on_complete=on_complete,
+            )
+            if isinstance(resp, StreamingResponse):
+                release_in_stream = True
+                orig_iter = resp.body_iterator
+
+                async def wrapped_stream():
+                    try:
+                        async for chunk in orig_iter:
+                            yield chunk
+                    finally:
+                        await sf_cm.__aexit__(None, None, None)
+
+                resp = StreamingResponse(
+                    wrapped_stream(),
+                    media_type="text/event-stream",
+                    headers=dict(resp.headers),
+                )
+            return attach_cors(resp)
+        finally:
+            if not release_in_stream:
+                await sf_cm.__aexit__(None, None, None)
+
+    # Cache disabled path
+    log.info(
+        f"[{api_key.name}] BYPASS {model.id}->{model.upstream.id}/{model.upstream_model} "
+        f"effort={effective_effort} stream={client_stream} chars={input_chars}"
+    )
+
+    def on_complete_nocache(
+        content: str,
+        reasoning_content: str,
+        finish_reason: str | None,
+        usage: dict | None,
+        ok: bool,
+        status_code: int,
+    ) -> None:
+        log_usage(False, len(content) if content else 0, status_code, usage)
+
+    resp = await forward(
+        upstream_body=upstream_body,
+        model=model,
+        reasoning_effort=effective_effort,
+        client_stream=client_stream,
+        include_usage=include_usage,
+        on_complete=on_complete_nocache,
+    )
+    return attach_cors(resp)

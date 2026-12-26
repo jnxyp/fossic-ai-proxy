@@ -1,256 +1,166 @@
-# Each tenant key must be unique. Native Claude uses protocol: anthropic.
-log_level: debug
+log_level: info
+
 upstreams:
-- id: aliyun-us
-  url: https://dashscope-us.aliyuncs.com/compatible-mode/v1/chat/completions
-  api_key: REPLACE_WITH_ALIYUN_US_API_KEY
-  available_models:
-  - qwen-mt-flash
-  - qwen-mt-plus
-- id: aliyun-sig
-  url: https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions
-  api_key: REPLACE_WITH_ALIYUN_SIG_API_KEY
-  available_models:
-  - qwen3.8-max
-- id: zhipu-intl
-  url: https://api.z.ai/api/paas/v4/chat/completions
-  api_key: REPLACE_WITH_ZHIPU_INTL_API_KEY
-  available_models:
-  - glm-5.3
-- id: deepseek-cn
-  url: https://api.deepseek.com/chat/completions
-  api_key: REPLACE_WITH_DEEPSEEK_CN_API_KEY
-  available_models:
-  - deepseek-flash
-- id: openai-main
-  url: https://api.openai.com/v1/chat/completions
-  api_key: REPLACE_WITH_OPENAI_MAIN_API_KEY
-  available_models:
-  - gpt-6-sol
-  - gpt-6-astra
-- id: anthropic-main
-  url: https://api.anthropic.com/v1/messages
-  api_key: REPLACE_WITH_ANTHROPIC_MAIN_API_KEY
-  available_models:
-  - claude-opus-5-5
-  protocol: anthropic
-- id: google-main
-  url: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
-  api_key: REPLACE_WITH_GOOGLE_MAIN_API_KEY
-  available_models:
-  - gemini-3.8-flash
-agents:
-- id: starsector-qwen-max
-  upstream_id: aliyun-sig
-  model: qwen3.8-max
-  system_prompt_file: starsector-zh.txt
-  system_prompt_position: user_prefix
-  glossary_file: starsector-terms.json
-  enable_thinking: false
-  extra_body:
-    max_tokens: 16384
-- id: starsector-qwen-max-thinking
-  upstream_id: aliyun-sig
-  model: qwen3.8-max
-  system_prompt_file: starsector-zh.txt
-  system_prompt_position: user_prefix
-  glossary_file: starsector-terms.json
-  enable_thinking: true
-  extra_body:
-    max_tokens: 16384
-    thinking_budget: 2000
-- id: starsector-glm
-  upstream_id: zhipu-intl
-  model: glm-5.3
-  system_prompt_file: starsector-zh.txt
-  glossary_file: starsector-terms.json
-  extra_body:
-    thinking:
-      type: enabled
-    reasoning_effort: low
-    max_tokens: 16384
-- id: starsector-glm-thinking
-  upstream_id: zhipu-intl
-  model: glm-5.3
-  system_prompt_file: starsector-zh.txt
-  glossary_file: starsector-terms.json
-  extra_body:
-    thinking:
-      type: enabled
-    reasoning_effort: high
-    max_tokens: 16384
-- id: starsector-qwen-mt-flash
-  upstream_id: aliyun-us
-  model: qwen-mt-flash
-  glossary_file: starsector-terms.json
-  glossary_mode: translation_options
-  extra_body:
-    translation_options:
-      source_lang: English
-      target_lang: Chinese
-      domains: Science fiction strategy game set in a far-future space opera universe.
-        Content includes starship combat, fleet management, interstellar trade, colonization,
-        and military campaigns. Terminology spans spacecraft components, weapon systems,
-        faction names, pilot jargon, and game mechanics.
-- id: starsector-qwen-mt-plus
-  upstream_id: aliyun-us
-  model: qwen-mt-plus
-  glossary_file: starsector-terms.json
-  glossary_mode: translation_options
-  force_non_stream: true
-  extra_body:
-    translation_options:
-      source_lang: English
-      target_lang: Chinese
-      domains: Science fiction strategy game set in a far-future space opera universe.
-        Content includes starship combat, fleet management, interstellar trade, colonization,
-        and military campaigns. Terminology spans spacecraft components, weapon systems,
-        faction names, pilot jargon, and game mechanics.
-- id: starsector-deepseek-chat
-  upstream_id: deepseek-cn
-  model: deepseek-flash
-  system_prompt_file: starsector-zh.txt
-  system_prompt_position: user_prefix
-  glossary_file: starsector-terms.json
-  extra_body:
-    thinking:
-      type: disabled
-    max_tokens: 16384
-- id: starsector-deepseek-reasoner
-  upstream_id: deepseek-cn
-  model: deepseek-flash
-  system_prompt_file: starsector-zh.txt
-  system_prompt_position: user_prefix
-  glossary_file: starsector-terms.json
-  extra_body:
-    thinking:
-      type: enabled
-    max_tokens: 16384
-- id: starsector-openai
-  upstream_id: openai-main
-  model: gpt-6-sol
-  system_prompt_file: starsector-zh.txt
-  glossary_file: starsector-terms.json
-  extra_body:
-    reasoning_effort: none
-    max_completion_tokens: 16384
-- id: starsector-openai-thinking
-  upstream_id: openai-main
-  model: gpt-6-astra
-  system_prompt_file: starsector-zh.txt
-  glossary_file: starsector-terms.json
-  extra_body:
-    reasoning_effort: high
-    max_completion_tokens: 16384
-- id: starsector-claude
-  upstream_id: anthropic-main
-  model: claude-opus-5-5
-  system_prompt_file: starsector-zh.txt
-  glossary_file: starsector-terms.json
-  extra_body:
-    output_config:
-      effort: low
-    max_tokens: 16384
-- id: starsector-claude-thinking
-  upstream_id: anthropic-main
-  model: claude-opus-5-5
-  system_prompt_file: starsector-zh.txt
-  glossary_file: starsector-terms.json
-  extra_body:
-    output_config:
-      effort: high
-    max_tokens: 16384
-- id: starsector-gemini
-  upstream_id: google-main
-  model: gemini-3.8-flash
-  system_prompt_file: starsector-zh.txt
-  glossary_file: starsector-terms.json
-  extra_body:
-    reasoning_effort: low
-    max_tokens: 16384
-- id: starsector-gemini-thinking
-  upstream_id: google-main
-  model: gemini-3.8-flash
-  system_prompt_file: starsector-zh.txt
-  glossary_file: starsector-terms.json
-  extra_body:
-    reasoning_effort: high
-    max_tokens: 16384
-tenants:
-- name: starsector_translate_qwen_mt
-  keys:
-  - REPLACE_WITH_STARSECTOR_TRANSLATE_QWEN_MT_KEY
-  agent_id: starsector-qwen-mt-flash
-  upgrade_agent_id: starsector-qwen-mt-plus
-  cors_origins:
-  - https://paratranz.cn
-  allowed_referers:
-  - https://paratranz.cn/
+  - id: aliyun-sig
+    url: https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions
+    api_key: REPLACE_WITH_ALIYUN_SIG_API_KEY
+    available_models:
+      - qwen4-max
+
+  - id: aliyun-us
+    url: https://dashscope-us.aliyuncs.com/compatible-mode/v1/chat/completions
+    api_key: REPLACE_WITH_ALIYUN_US_API_KEY
+    available_models:
+      - qwen-mt-plus
+
+  - id: zhipu-intl
+    url: https://api.z.ai/api/paas/v4/chat/completions
+    api_key: REPLACE_WITH_ZHIPU_INTL_API_KEY
+    available_models:
+      - glm-5.4
+
+  - id: deepseek-cn
+    url: https://api.deepseek.com/chat/completions
+    api_key: REPLACE_WITH_DEEPSEEK_API_KEY
+    available_models:
+      - deepseek-flash
+
+  - id: openai-main
+    url: https://api.openai.com/v1/chat/completions
+    api_key: REPLACE_WITH_OPENAI_API_KEY
+    available_models:
+      - gpt-6.3-astra
+
+  - id: google-main
+    url: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+    api_key: REPLACE_WITH_GEMINI_API_KEY
+    available_models:
+      - gemini-4-neon
+      - gemini-4-carbon
+
+  - id: moonshot-cn
+    url: https://api.moonshot.cn/v1/chat/completions
+    api_key: REPLACE_WITH_MOONSHOT_API_KEY
+    available_models:
+      - kimi-k3.1-pro
+
+models:
+  - id: qwen4-max
+    upstream_id: aliyun-sig
+    upstream_model: qwen4-max
+    owned_by: alibaba
+    system_prompt_file: starsector-zh.txt
+    system_prompt_position: user_prefix
+    glossary_file: starsector-terms.json
+    thinking_mode: qwen
+    default_reasoning_effort: high
+    max_tokens_field: max_tokens
+    default_max_tokens: 16384
+
+  - id: qwen-mt-plus
+    upstream_id: aliyun-us
+    upstream_model: qwen-mt-plus
+    owned_by: alibaba
+    glossary_file: starsector-terms.json
+    glossary_mode: translation_options
+    thinking_mode: none
+    force_non_stream: true
+    extra_body:
+      translation_options:
+        source_lang: English
+        target_lang: Chinese
+        domains: >-
+          Science fiction strategy game set in a far-future space opera universe.
+          Content includes starship combat, fleet management, interstellar trade,
+          colonization, and military campaigns. Terminology spans spacecraft
+          components, weapon systems, faction names, pilot jargon, and game mechanics.
+
+  - id: glm-5.4
+    upstream_id: zhipu-intl
+    upstream_model: glm-5.4
+    owned_by: zhipu
+    system_prompt_file: starsector-zh.txt
+    glossary_file: starsector-terms.json
+    thinking_mode: glm_always_on
+    default_reasoning_effort: high
+    max_tokens_field: max_tokens
+    default_max_tokens: 16384
+
+  - id: deepseek-flash
+    upstream_id: deepseek-cn
+    upstream_model: deepseek-flash
+    owned_by: deepseek
+    system_prompt_file: starsector-zh.txt
+    system_prompt_position: user_prefix
+    glossary_file: starsector-terms.json
+    thinking_mode: deepseek
+    default_reasoning_effort: high
+    max_tokens_field: max_tokens
+    default_max_tokens: 16384
+
+  - id: gpt-6.3-astra
+    upstream_id: openai-main
+    upstream_model: gpt-6.3-astra
+    owned_by: openai
+    system_prompt_file: starsector-zh.txt
+    glossary_file: starsector-terms.json
+    thinking_mode: openai_effort
+    default_reasoning_effort: high
+    max_tokens_field: max_completion_tokens
+    default_max_tokens: 16384
+
+  - id: gemini-4-neon
+    upstream_id: google-main
+    upstream_model: gemini-4-neon
+    owned_by: google
+    system_prompt_file: starsector-zh.txt
+    glossary_file: starsector-terms.json
+    thinking_mode: gemini_effort
+    allowed_reasoning_efforts: [low, medium, high, xhigh]
+    default_reasoning_effort: high
+    max_tokens_field: max_tokens
+    default_max_tokens: 16384
+
+  - id: gemini-4-carbon
+    upstream_id: google-main
+    upstream_model: gemini-4-carbon
+    owned_by: google
+    system_prompt_file: starsector-zh.txt
+    glossary_file: starsector-terms.json
+    thinking_mode: gemini_effort
+    allowed_reasoning_efforts: [low, medium, high]
+    default_reasoning_effort: high
+    max_tokens_field: max_tokens
+    default_max_tokens: 16384
+
+  - id: kimi-k3.1-pro
+    upstream_id: moonshot-cn
+    upstream_model: kimi-k3.1-pro
+    owned_by: moonshot
+    system_prompt_file: starsector-zh.txt
+    glossary_file: starsector-terms.json
+    thinking_mode: kimi_effort
+    default_reasoning_effort: high
+    max_tokens_field: max_tokens
+    default_max_tokens: 16384
+
+# 所有有效 Key 权限完全一致，仅用于鉴权与 usage.db 按 key_name 统计
+api_keys:
+  - name: paratranz-main
+    key: REPLACE_WITH_CLIENT_KEY_1
+  - name: personal-debug
+    key: REPLACE_WITH_CLIENT_KEY_2
+
+limits:
   max_user_messages: 1
   max_chars: 10000
-- name: starsector_translate_qwen
-  keys:
-  - REPLACE_WITH_STARSECTOR_TRANSLATE_QWEN_KEY
-  agent_id: starsector-qwen-max
-  upgrade_agent_id: starsector-qwen-max-thinking
   cors_origins:
-  - https://paratranz.cn
+    - https://paratranz.cn
   allowed_referers:
-  - https://paratranz.cn/
-  max_user_messages: 1
-  max_chars: 10000
-- name: starsector_translate_deepseek
-  keys:
-  - REPLACE_WITH_STARSECTOR_TRANSLATE_DEEPSEEK_KEY
-  agent_id: starsector-deepseek-chat
-  upgrade_agent_id: starsector-deepseek-reasoner
-  cors_origins:
-  - https://paratranz.cn
-  allowed_referers:
-  - https://paratranz.cn/
-  max_user_messages: 1
-  max_chars: 10000
-- name: starsector_translate_glm
-  keys:
-  - REPLACE_WITH_STARSECTOR_TRANSLATE_GLM_KEY
-  agent_id: starsector-glm
-  upgrade_agent_id: starsector-glm-thinking
-  cors_origins:
-  - https://paratranz.cn
-  allowed_referers:
-  - https://paratranz.cn/
-  max_user_messages: 1
-  max_chars: 10000
-- name: starsector_translate_openai
-  keys:
-  - REPLACE_WITH_STARSECTOR_TRANSLATE_OPENAI_KEY
-  agent_id: starsector-openai
-  upgrade_agent_id: starsector-openai-thinking
-  cors_origins:
-  - https://paratranz.cn
-  allowed_referers:
-  - https://paratranz.cn/
-  max_user_messages: 1
-  max_chars: 10000
-- name: starsector_translate_claude
-  keys:
-  - REPLACE_WITH_STARSECTOR_TRANSLATE_CLAUDE_KEY
-  agent_id: starsector-claude
-  upgrade_agent_id: starsector-claude-thinking
-  cors_origins:
-  - https://paratranz.cn
-  allowed_referers:
-  - https://paratranz.cn/
-  max_user_messages: 1
-  max_chars: 10000
-- name: starsector_translate_gemini
-  keys:
-  - REPLACE_WITH_STARSECTOR_TRANSLATE_GEMINI_KEY
-  agent_id: starsector-gemini
-  upgrade_agent_id: starsector-gemini-thinking
-  cors_origins:
-  - https://paratranz.cn
-  allowed_referers:
-  - https://paratranz.cn/
-  max_user_messages: 1
-  max_chars: 10000
+    - https://paratranz.cn/
+
+cache:
+  enabled: true
+  db_path: data/cache.db
+  ttl_seconds: 0
+  max_entries: 0
