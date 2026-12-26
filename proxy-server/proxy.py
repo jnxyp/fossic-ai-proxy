@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import time
 from typing import Callable
 
@@ -12,6 +14,109 @@ from config import ModelConfig
 from errors import OpenAIHTTPError
 
 TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=5.0)
+
+_THOUGHT_OPEN = "<thought>"
+_THOUGHT_CLOSE = "</thought>"
+_THOUGHT_BLOCK_RE = re.compile(r"<thought>(.*?)</thought>\s*", re.DOTALL)
+
+
+def extract_thought_tags(text: str) -> tuple[str, str]:
+    """Extract inline <thought>...</thought> blocks from non-streaming content."""
+    if not text or _THOUGHT_OPEN not in text:
+        return "", text
+    thoughts: list[str] = []
+
+    def _collect(match: re.Match) -> str:
+        t = match.group(1).strip()
+        if t:
+            thoughts.append(t)
+        return ""
+
+    cleaned = _THOUGHT_BLOCK_RE.sub(_collect, text)
+    return "\n\n".join(thoughts), cleaned.lstrip() if thoughts else cleaned
+
+
+class ThoughtTagSplitter:
+    """Stateful streaming parser that routes <thought>...</thought> to reasoning_content."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._in_thought = False
+        self._trim_content_leading = False
+
+    def _partial_suffix_len(self, text: str, tag: str) -> int:
+        max_len = min(len(text), len(tag) - 1)
+        for length in range(max_len, 0, -1):
+            if tag.startswith(text[-length:]):
+                return length
+        return 0
+
+    def feed(self, text: str) -> tuple[str, str]:
+        if not text:
+            return "", ""
+        self._buf += text
+        reasoning_out: list[str] = []
+        content_out: list[str] = []
+
+        while self._buf:
+            if self._in_thought:
+                end_idx = self._buf.find(_THOUGHT_CLOSE)
+                if end_idx != -1:
+                    if end_idx > 0:
+                        reasoning_out.append(self._buf[:end_idx])
+                    self._buf = self._buf[end_idx + len(_THOUGHT_CLOSE):]
+                    self._in_thought = False
+                    self._trim_content_leading = True
+                    continue
+                keep = self._partial_suffix_len(self._buf, _THOUGHT_CLOSE)
+                if keep:
+                    emit = self._buf[:-keep]
+                    self._buf = self._buf[-keep:]
+                else:
+                    emit = self._buf
+                    self._buf = ""
+                if emit:
+                    reasoning_out.append(emit)
+                break
+            else:
+                if self._trim_content_leading:
+                    stripped = self._buf.lstrip()
+                    if not stripped:
+                        self._buf = ""
+                        break
+                    self._buf = stripped
+                    self._trim_content_leading = False
+                start_idx = self._buf.find(_THOUGHT_OPEN)
+                if start_idx != -1:
+                    if start_idx > 0:
+                        content_out.append(self._buf[:start_idx])
+                    self._buf = self._buf[start_idx + len(_THOUGHT_OPEN):]
+                    self._in_thought = True
+                    continue
+                keep = self._partial_suffix_len(self._buf, _THOUGHT_OPEN)
+                if keep:
+                    emit = self._buf[:-keep]
+                    self._buf = self._buf[-keep:]
+                else:
+                    emit = self._buf
+                    self._buf = ""
+                if emit:
+                    content_out.append(emit)
+                break
+
+        return "".join(reasoning_out), "".join(content_out)
+
+    def flush(self) -> tuple[str, str]:
+        if not self._buf:
+            return "", ""
+        leftover = self._buf
+        self._buf = ""
+        if self._in_thought:
+            return leftover, ""
+        if self._trim_content_leading:
+            leftover = leftover.lstrip()
+            self._trim_content_leading = False
+        return "", leftover
 
 
 def format_miss_meta(
@@ -261,6 +366,12 @@ async def forward(
             message = choice.get("message") or {}
             content = message.get("content") or ""
             reasoning_content = message.get("reasoning_content") or ""
+            if model.include_thoughts and content:
+                extracted_thought, content = extract_thought_tags(content)
+                if extracted_thought:
+                    reasoning_content = (
+                        f"{extracted_thought}\n\n{reasoning_content}" if reasoning_content else extracted_thought
+                    )
             finish_reason = choice.get("finish_reason") or "stop"
             usage = data.get("usage")
             rid = data.get("id")
@@ -289,12 +400,215 @@ async def forward(
         data["model"] = model.id
         if "choices" in data and data["choices"]:
             msg = data["choices"][0].setdefault("message", {})
-            msg["reasoning_content"] = meta + (msg.get("reasoning_content") or "")
+            msg["content"] = content
+            msg["reasoning_content"] = meta + reasoning_content
         return JSONResponse(content=data, status_code=200, headers=resp_headers)
 
-    # Streaming pass-through with SSE framing and accumulation
+    # Streaming pass-through with SSE framing, optional <thought> extraction, heartbeat, and accumulation
     body_to_send = dict(upstream_body)
     body_to_send["stream"] = True
+
+    def _make_event_processor(state: dict, splitter: ThoughtTagSplitter | None):
+        def process_event(lines: list[str]) -> list[bytes]:
+            raw = "\n".join(lines).strip()
+            if not raw:
+                return []
+            if raw == "[DONE]":
+                state["saw_done"] = True
+                out: list[bytes] = []
+                if splitter is not None:
+                    rem_r, rem_c = splitter.flush()
+                    if rem_r:
+                        state["reasoning_parts"].append(rem_r)
+                        state["received_any"] = True
+                        out.append(_sse_bytes({
+                            "id": state["rid"] or "chatcmpl-proxy",
+                            "object": "chat.completion.chunk",
+                            "created": int(time.time()),
+                            "model": model.id,
+                            "choices": [{"index": 0, "delta": {"reasoning_content": rem_r}, "finish_reason": None}],
+                        }))
+                    if rem_c:
+                        state["content_parts"].append(rem_c)
+                        state["received_any"] = True
+                        out.append(_sse_bytes({
+                            "id": state["rid"] or "chatcmpl-proxy",
+                            "object": "chat.completion.chunk",
+                            "created": int(time.time()),
+                            "model": model.id,
+                            "choices": [{"index": 0, "delta": {"content": rem_c}, "finish_reason": None}],
+                        }))
+                out.append(b"data: [DONE]\n\n")
+                return out
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                return [f"data: {raw}\n\n".encode("utf-8")]
+
+            if isinstance(parsed, dict) and parsed.get("error"):
+                state["saw_error"] = True
+                return [_sse_bytes(parsed)]
+
+            if not isinstance(parsed, dict):
+                return [f"data: {raw}\n\n".encode("utf-8")]
+
+            if parsed.get("id"):
+                state["rid"] = parsed["id"]
+            if parsed.get("usage") is not None:
+                state["usage"] = parsed["usage"]
+
+            parsed["model"] = model.id
+            choices = parsed.get("choices") or []
+            if choices:
+                choice0 = choices[0]
+                delta = choice0.get("delta") or {}
+                if choice0.get("finish_reason"):
+                    state["finish_reason"] = choice0["finish_reason"]
+                if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
+                    state["reasoning_parts"].append(delta["reasoning_content"])
+                    state["received_any"] = True
+
+                raw_content = delta.get("content")
+                if splitter is not None and isinstance(raw_content, str) and raw_content:
+                    thought_delta, content_delta = splitter.feed(raw_content)
+                    new_delta = {k: v for k, v in delta.items() if k not in ("content", "reasoning_content")}
+                    if thought_delta:
+                        state["reasoning_parts"].append(thought_delta)
+                        state["received_any"] = True
+                        new_delta["reasoning_content"] = thought_delta
+                    if content_delta:
+                        state["content_parts"].append(content_delta)
+                        state["received_any"] = True
+                        new_delta["content"] = content_delta
+                    if thought_delta or content_delta or choice0.get("finish_reason") or "role" in new_delta:
+                        if not thought_delta and not content_delta and "role" not in new_delta and not choice0.get("finish_reason"):
+                            return []
+                        choice0["delta"] = new_delta
+                        return [_sse_bytes(parsed)]
+                    return []
+                elif isinstance(raw_content, str) and raw_content:
+                    state["content_parts"].append(raw_content)
+                    state["received_any"] = True
+
+            return [_sse_bytes(parsed)]
+
+        return process_event
+
+    if model.thinking_heartbeat:
+        async def heartbeat_stream_gen():
+            state = {
+                "content_parts": [],
+                "reasoning_parts": [],
+                "finish_reason": None,
+                "usage": None,
+                "saw_done": False,
+                "saw_error": False,
+                "received_any": False,
+                "rid": None,
+                "status_code": 200,
+            }
+            splitter = ThoughtTagSplitter() if model.include_thoughts else None
+            process_event = _make_event_processor(state, splitter)
+            queue: asyncio.Queue = asyncio.Queue()
+
+            async def producer():
+                client = httpx.AsyncClient(timeout=TIMEOUT)
+                resp = None
+                try:
+                    req = client.build_request("POST", model.upstream.url, headers=headers, json=body_to_send)
+                    resp = await client.send(req, stream=True)
+                    if resp.status_code != 200:
+                        err_body = await resp.aread()
+                        await queue.put(("http_error", (resp.status_code, err_body)))
+                        return
+                    async for line in resp.aiter_lines():
+                        await queue.put(("line", line))
+                except httpx.TimeoutException:
+                    await queue.put(("timeout", None))
+                except httpx.HTTPError as exc:
+                    await queue.put(("net_error", str(exc)))
+                finally:
+                    if resp is not None:
+                        await resp.aclose()
+                    await client.aclose()
+                    await queue.put(("eof", None))
+
+            prod_task = asyncio.create_task(producer())
+            data_lines: list[str] = []
+            try:
+                yield _meta_sse_chunk(meta, model.id)
+                while True:
+                    if not state["received_any"]:
+                        try:
+                            kind, payload = await asyncio.wait_for(queue.get(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            if not state["received_any"]:
+                                yield _sse_bytes({
+                                    "id": "proxy-heartbeat",
+                                    "object": "chat.completion.chunk",
+                                    "created": int(time.time()),
+                                    "model": model.id,
+                                    "choices": [{
+                                        "index": 0,
+                                        "delta": {"reasoning_content": "."},
+                                        "finish_reason": None,
+                                    }],
+                                })
+                            continue
+                    else:
+                        kind, payload = await queue.get()
+
+                    if kind == "line":
+                        if not payload:
+                            if data_lines:
+                                for out in process_event(data_lines):
+                                    yield out
+                                data_lines.clear()
+                        elif payload.startswith("data:"):
+                            data_lines.append(payload[5:].lstrip(" "))
+                    elif kind == "http_error":
+                        status_code, err_body = payload
+                        err = _extract_upstream_error(status_code, err_body)
+                        state["saw_error"] = True
+                        state["status_code"] = status_code
+                        yield _sse_bytes({"error": {"message": err.message, "type": err.error_type, "code": err.code}})
+                    elif kind == "timeout":
+                        state["saw_error"] = True
+                        state["status_code"] = 504
+                        yield _sse_bytes({"error": {"message": "Upstream timed out.", "type": "upstream_timeout", "code": "timeout"}})
+                    elif kind == "net_error":
+                        state["saw_error"] = True
+                        state["status_code"] = 502
+                        yield _sse_bytes({"error": {"message": f"Upstream connection failed: {payload}", "type": "upstream_error", "code": "stream_interrupted"}})
+                    elif kind == "eof":
+                        if data_lines:
+                            for out in process_event(data_lines):
+                                yield out
+                            data_lines.clear()
+                        break
+            finally:
+                if not prod_task.done():
+                    prod_task.cancel()
+                    try:
+                        await prod_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                completed_ok = (not state["saw_error"]) and (state["saw_done"] or state["finish_reason"] is not None)
+                if on_complete is not None:
+                    on_complete(
+                        "".join(state["content_parts"]),
+                        "".join(state["reasoning_parts"]),
+                        state["finish_reason"],
+                        state["usage"],
+                        completed_ok,
+                        state["status_code"],
+                    )
+
+        return StreamingResponse(
+            heartbeat_stream_gen(),
+            media_type="text/event-stream",
+            headers=resp_headers,
+        )
 
     client = httpx.AsyncClient(timeout=TIMEOUT)
     resp = None
@@ -320,67 +634,37 @@ async def forward(
         raise OpenAIHTTPError(502, f"Upstream connection failed: {exc}", "upstream_error")
 
     async def stream_gen():
-        content_parts: list[str] = []
-        reasoning_parts: list[str] = []
-        finish_reason: str | None = None
-        usage: dict | None = None
-        saw_done = False
-        saw_error = False
+        state = {
+            "content_parts": [],
+            "reasoning_parts": [],
+            "finish_reason": None,
+            "usage": None,
+            "saw_done": False,
+            "saw_error": False,
+            "received_any": False,
+            "rid": None,
+        }
+        splitter = ThoughtTagSplitter() if model.include_thoughts else None
+        process_event = _make_event_processor(state, splitter)
         status_code = 200
         data_lines: list[str] = []
-
-        def process_event(lines: list[str]) -> bytes | None:
-            nonlocal finish_reason, usage, saw_done, saw_error
-            raw = "\n".join(lines).strip()
-            if not raw:
-                return None
-            if raw == "[DONE]":
-                saw_done = True
-                return b"data: [DONE]\n\n"
-            try:
-                parsed = json.loads(raw)
-            except Exception:
-                return f"data: {raw}\n\n".encode("utf-8")
-
-            if isinstance(parsed, dict) and parsed.get("error"):
-                saw_error = True
-                return _sse_bytes(parsed)
-
-            if isinstance(parsed, dict):
-                if parsed.get("usage") is not None:
-                    usage = parsed["usage"]
-                choices = parsed.get("choices") or []
-                if choices:
-                    choice0 = choices[0]
-                    delta = choice0.get("delta") or {}
-                    if isinstance(delta.get("content"), str):
-                        content_parts.append(delta["content"])
-                    if isinstance(delta.get("reasoning_content"), str):
-                        reasoning_parts.append(delta["reasoning_content"])
-                    if choice0.get("finish_reason"):
-                        finish_reason = choice0["finish_reason"]
-                parsed["model"] = model.id
-                return _sse_bytes(parsed)
-            return f"data: {raw}\n\n".encode("utf-8")
 
         try:
             yield _meta_sse_chunk(meta, model.id)
             async for line in resp.aiter_lines():
                 if not line:
                     if data_lines:
-                        out = process_event(data_lines)
-                        data_lines.clear()
-                        if out is not None:
+                        for out in process_event(data_lines):
                             yield out
+                        data_lines.clear()
                 elif line.startswith("data:"):
                     data_lines.append(line[5:].lstrip(" "))
             if data_lines:
-                out = process_event(data_lines)
-                data_lines.clear()
-                if out is not None:
+                for out in process_event(data_lines):
                     yield out
+                data_lines.clear()
         except httpx.HTTPError:
-            saw_error = True
+            state["saw_error"] = True
             status_code = 502
             yield _sse_bytes({
                 "error": {
@@ -392,13 +676,13 @@ async def forward(
         finally:
             await resp.aclose()
             await client.aclose()
-            completed_ok = (not saw_error) and (saw_done or finish_reason is not None)
+            completed_ok = (not state["saw_error"]) and (state["saw_done"] or state["finish_reason"] is not None)
             if on_complete is not None:
                 on_complete(
-                    "".join(content_parts),
-                    "".join(reasoning_parts),
-                    finish_reason,
-                    usage,
+                    "".join(state["content_parts"]),
+                    "".join(state["reasoning_parts"]),
+                    state["finish_reason"],
+                    state["usage"],
                     completed_ok,
                     status_code,
                 )

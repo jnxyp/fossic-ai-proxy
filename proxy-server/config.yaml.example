@@ -108,6 +108,7 @@ models:
     default_reasoning_effort: high
     max_tokens_field: max_completion_tokens
     default_max_tokens: 16384
+    thinking_heartbeat: true
 
   - id: gemini-4-neon
     upstream_id: google-main
@@ -120,6 +121,7 @@ models:
     default_reasoning_effort: medium
     max_tokens_field: max_tokens
     default_max_tokens: 16384
+    include_thoughts: true
 
   - id: gemini-4-carbon
     upstream_id: google-main
@@ -132,6 +134,7 @@ models:
     default_reasoning_effort: low
     max_tokens_field: max_tokens
     default_max_tokens: 16384
+    include_thoughts: true
 
   - id: kimi-k3.1-pro
     upstream_id: moonshot-cn
