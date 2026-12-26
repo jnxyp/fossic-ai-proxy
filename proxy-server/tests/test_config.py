@@ -1,338 +1,112 @@
-"""Tests for config loading."""
+"""Tests for v2 configuration loader and validation."""
 from __future__ import annotations
 
-import sys
-import textwrap
 import pytest
+
 import config as config_module
+from tests.conftest import write_yaml
 
 
-def write_config(tmp_path, yaml_text: str):
-    f = tmp_path / "config.yaml"
-    f.write_text(textwrap.dedent(yaml_text), encoding="utf-8")
-    return str(f)
+BASE_CONFIG = """
+    upstreams:
+      - id: up1
+        url: https://example.com/v1/chat/completions
+        api_key: sk-up
+        available_models: [m1]
+    models:
+      - id: m1
+        upstream_id: up1
+        system_prompt: "hello"
+        thinking_mode: openai_effort
+        default_reasoning_effort: low
+        max_tokens_field: max_completion_tokens
+        default_max_tokens: 16384
+    api_keys:
+      - name: main
+        key: sk-key-1
+      - name: test
+        key: sk-key-2
+    limits:
+      max_user_messages: 1
+      max_chars: 10000
+      cors_origins: ["https://paratranz.cn"]
+      allowed_referers: ["https://paratranz.cn/"]
+    cache:
+      enabled: true
+      db_path: data/cache.db
+      ttl_seconds: 3600
+      max_entries: 100
+"""
 
 
-def minimal_config(tmp_path, extra_agent="", extra_tenant="", extra_top=""):
-    return write_config(tmp_path, f"""
-        {extra_top}
-        upstreams:
-          - id: up1
-            url: http://test/v1/chat/completions
-            api_key: key123
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt: "Be helpful."
-            {extra_agent}
-        tenants:
-          - keys: [sk-abc]
-            name: tenant1
-            agent_id: agent1
-            {extra_tenant}
-    """)
+def test_load_valid_config(tmp_path):
+    cfg = config_module.load_config(write_yaml(tmp_path, BASE_CONFIG))
+    assert list(cfg.upstreams.keys()) == ["up1"]
+    assert list(cfg.models.keys()) == ["m1"]
+    assert cfg.models["m1"].upstream_model == "m1"
+    assert cfg.models["m1"].max_tokens_field == "max_completion_tokens"
+    assert cfg.api_keys["sk-key-1"].name == "main"
+    assert cfg.api_keys["sk-key-2"].name == "test"
+    assert cfg.cache.enabled is True
+    assert cfg.cache.ttl_seconds == 3600
+    assert cfg.cache.max_entries == 100
 
 
-# ── happy path ────────────────────────────────────────────────────────────────
-
-def test_loads_upstream(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path))
-    assert "up1" in cfg.upstreams
-    assert cfg.upstreams["up1"].api_key == "key123"
+def test_duplicate_api_key_rejected(tmp_path):
+    bad = BASE_CONFIG.replace("key: sk-key-2", "key: sk-key-1")
+    with pytest.raises(ValueError, match="Duplicate api_keys key"):
+        config_module.load_config(write_yaml(tmp_path, bad))
 
 
-def test_loads_agent(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path))
-    assert "agent1" in cfg.agents
-    assert cfg.agents["agent1"].model == "model-a"
+def test_duplicate_api_key_name_rejected(tmp_path):
+    bad = BASE_CONFIG.replace("name: test", "name: main")
+    with pytest.raises(ValueError, match="Duplicate api_keys name"):
+        config_module.load_config(write_yaml(tmp_path, bad))
 
 
-def test_loads_tenant_by_key(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path))
-    assert "sk-abc" in cfg.tenants
-    assert cfg.tenants["sk-abc"].name == "tenant1"
+def test_unknown_upstream_rejected(tmp_path):
+    bad = BASE_CONFIG.replace("upstream_id: up1", "upstream_id: missing")
+    with pytest.raises(ValueError, match="unknown upstream_id"):
+        config_module.load_config(write_yaml(tmp_path, bad))
 
 
-def test_upstream_attached_to_agent(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path))
-    agent = cfg.agents["agent1"]
-    assert agent.upstream.id == "up1"
-    assert agent.upstream.api_key == "key123"
+def test_invalid_default_reasoning_effort_rejected(tmp_path):
+    bad = BASE_CONFIG.replace("default_reasoning_effort: low", "default_reasoning_effort: none")
+    with pytest.raises(ValueError, match="default_reasoning_effort"):
+        config_module.load_config(write_yaml(tmp_path, bad))
 
 
-def test_agent_attached_to_tenant(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path))
-    tenant = cfg.tenants["sk-abc"]
-    assert tenant.agent.id == "agent1"
-    assert tenant.agent.model == "model-a"
-    assert tenant.agent.upstream.id == "up1"
+def test_invalid_allowed_reasoning_effort_rejected(tmp_path):
+    bad = BASE_CONFIG.replace(
+        "thinking_mode: openai_effort",
+        "thinking_mode: openai_effort\n        allowed_reasoning_efforts: [low, invalid]",
+    )
+    with pytest.raises(ValueError, match="allowed_reasoning_efforts"):
+        config_module.load_config(write_yaml(tmp_path, bad))
 
 
-def test_multiple_keys_same_tenant(tmp_path):
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt: "hello"
-        tenants:
-          - keys: [sk-key1, sk-key2, sk-key3]
-            name: shared
-            agent_id: agent1
-    """)
-    cfg = config_module.load_config(path)
-    assert cfg.tenants["sk-key1"].name == "shared"
-    assert cfg.tenants["sk-key2"].name == "shared"
-    assert cfg.tenants["sk-key3"].name == "shared"
-    assert cfg.tenants["sk-key1"] is cfg.tenants["sk-key2"]
+def test_missing_prompt_file_rejected(tmp_path):
+    bad = BASE_CONFIG.replace('system_prompt: "hello"', "system_prompt_file: nope.txt")
+    with pytest.raises(ValueError, match="system_prompt_file"):
+        config_module.load_config(write_yaml(tmp_path, bad))
 
 
-def test_log_level_default(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path))
-    assert cfg.log_level == "info"
+def test_negative_cache_settings_rejected(tmp_path):
+    bad = BASE_CONFIG.replace("ttl_seconds: 3600", "ttl_seconds: -1")
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        config_module.load_config(write_yaml(tmp_path, bad))
 
 
-def test_log_level_custom(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path, extra_top="log_level: debug"))
-    assert cfg.log_level == "debug"
-
-
-def test_extra_body_loaded(tmp_path):
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt: "hello"
-            extra_body:
-              translation_options:
-                source_lang: "English"
-                target_lang: "Chinese"
-        tenants:
-          - keys: [sk-abc]
-            name: tenant1
-            agent_id: agent1
-    """)
-    cfg = config_module.load_config(path)
-    assert cfg.agents["agent1"].extra_body == {
-        "translation_options": {"source_lang": "English", "target_lang": "Chinese"}
+def test_example_config_is_valid():
+    cfg = config_module.load_config("config.yaml.example")
+    assert set(cfg.models.keys()) == {
+        "qwen4-max",
+        "qwen-mt-plus",
+        "glm-5.4",
+        "deepseek-flash",
+        "gpt-6.3-astra",
+        "gemini-4-neon",
+        "gemini-4-carbon",
     }
-
-
-def test_glossary_mode_loaded(tmp_path):
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt: "hello"
-            glossary_mode: "translation_options"
-        tenants:
-          - keys: [sk-abc]
-            name: tenant1
-            agent_id: agent1
-    """)
-    cfg = config_module.load_config(path)
-    assert cfg.agents["agent1"].glossary_mode == "translation_options"
-
-
-def test_glossary_mode_defaults_to_system_message(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path))
-    assert cfg.agents["agent1"].glossary_mode == "system_message"
-
-
-def test_extra_body_defaults_to_empty(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path))
-    assert cfg.agents["agent1"].extra_body == {}
-
-
-def test_system_prompt_file(tmp_path):
-    (tmp_path / "prompts").mkdir()
-    (tmp_path / "prompts" / "test.txt").write_text("Custom prompt content")
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt_file: test.txt
-        tenants:
-          - keys: [sk-abc]
-            name: tenant1
-            agent_id: agent1
-    """)
-    original = config_module.PROMPTS_DIR
-    config_module.PROMPTS_DIR = tmp_path / "prompts"
-    try:
-        cfg = config_module.load_config(path)
-        assert cfg.agents["agent1"].system_prompt == "Custom prompt content"
-    finally:
-        config_module.PROMPTS_DIR = original
-
-
-# ── error cases ───────────────────────────────────────────────────────────────
-
-def test_agent_unknown_upstream_id_exits(tmp_path):
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: nonexistent
-            model: model-a
-            system_prompt: "hello"
-        tenants:
-          - keys: [sk-abc]
-            name: tenant1
-            agent_id: agent1
-    """)
-    with pytest.raises(SystemExit):
-        config_module.load_config(path)
-
-
-def test_tenant_unknown_agent_id_exits(tmp_path):
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt: "hello"
-        tenants:
-          - keys: [sk-abc]
-            name: tenant1
-            agent_id: nonexistent
-    """)
-    with pytest.raises(SystemExit):
-        config_module.load_config(path)
-
-
-def test_no_keys_exits(tmp_path):
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt: "hello"
-        tenants:
-          - keys: []
-            name: tenant1
-            agent_id: agent1
-    """)
-    with pytest.raises(SystemExit):
-        config_module.load_config(path)
-
-
-def test_upgrade_agent_loaded(tmp_path):
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a, model-b]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt: "hello"
-          - id: agent2
-            upstream_id: up1
-            model: model-b
-            system_prompt: "hello"
-        tenants:
-          - keys: [sk-abc]
-            name: tenant1
-            agent_id: agent1
-            upgrade_agent_id: agent2
-            upgrade_window: 30
-    """)
-    cfg = config_module.load_config(path)
-    t = cfg.tenants["sk-abc"]
-    assert t.upgrade_agent_id == "agent2"
-    assert t.upgrade_window == 30
-    assert t.upgrade_agent is not None
-    assert t.upgrade_agent.id == "agent2"
-
-
-def test_upgrade_agent_defaults_to_none(tmp_path):
-    cfg = config_module.load_config(minimal_config(tmp_path))
-    t = cfg.tenants["sk-abc"]
-    assert t.upgrade_agent_id is None
-    assert t.upgrade_agent is None
-    assert t.upgrade_window == 600
-
-
-def test_unknown_upgrade_agent_id_exits(tmp_path):
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt: "hello"
-        tenants:
-          - keys: [sk-abc]
-            name: tenant1
-            agent_id: agent1
-            upgrade_agent_id: nonexistent
-    """)
-    with pytest.raises(SystemExit):
-        config_module.load_config(path)
-
-
-def test_missing_prompt_file_exits(tmp_path):
-    path = write_config(tmp_path, """
-        upstreams:
-          - id: up1
-            url: http://test
-            api_key: key
-            available_models: [model-a]
-        agents:
-          - id: agent1
-            upstream_id: up1
-            model: model-a
-            system_prompt_file: nonexistent.txt
-        tenants:
-          - keys: [sk-abc]
-            name: tenant1
-            agent_id: agent1
-    """)
-    with pytest.raises(SystemExit):
-        config_module.load_config(path)
+    assert "anthropic-main" not in cfg.upstreams
+    assert cfg.log_level == "info"

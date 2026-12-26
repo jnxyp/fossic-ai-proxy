@@ -1,106 +1,129 @@
-"""Tests for proxy stream helpers."""
+"""Tests for OpenAI-compatible forwarding and SSE streaming."""
 from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import MagicMock, patch
 
-from fastapi.responses import JSONResponse
+import httpx
+import pytest
 
-from tests.conftest import make_agent, make_upstream
-from proxy import _meta_text, _meta_sse_chunk, _json_to_sse_stream
-
-
-def test_meta_text_contains_agent_model_upstream():
-    up = make_upstream(id="qwen")
-    ag = make_agent(up, id="starsector-qwen-mt-plus", model="qwen-mt-plus")
-    meta = _meta_text(ag)
-    assert "starsector-qwen-mt-plus" in meta
-    assert "qwen-mt-plus" in meta
-    assert "qwen" in meta
+import proxy
+from errors import OpenAIHTTPError
+from tests.conftest import make_model
 
 
-def test_meta_text_ends_with_double_newline():
-    up = make_upstream()
-    ag = make_agent(up)
-    assert _meta_text(ag).endswith("\n\n")
+class FakeAsyncClient:
+    def __init__(self, post_resp=None, stream_resp=None):
+        self._post_resp = post_resp
+        self._stream_resp = stream_resp
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def post(self, url, headers=None, json=None):
+        return self._post_resp
+
+    def build_request(self, method, url, headers=None, json=None):
+        return (method, url, headers, json)
+
+    async def send(self, req, stream=True):
+        return self._stream_resp
+
+    async def aclose(self):
+        pass
 
 
-def test_meta_sse_chunk_is_valid_sse():
-    up = make_upstream(id="qwen")
-    ag = make_agent(up, id="starsector-agent", model="qwen-mt-flash")
-    chunk = _meta_sse_chunk(ag)
-    assert isinstance(chunk, bytes)
-    text = chunk.decode()
-    assert text.startswith("data: ")
-    assert text.endswith("\n\n")
+class FakeStreamResponse:
+    def __init__(self, lines, status_code=200):
+        self._lines = lines
+        self.status_code = status_code
+
+    async def aiter_lines(self):
+        for line in self._lines:
+            yield line
+
+    async def aread(self):
+        return b'{"error":{"message":"bad upstream","type":"invalid_request_error"}}'
+
+    async def aclose(self):
+        pass
 
 
-def test_meta_sse_chunk_contains_reasoning_content():
-    up = make_upstream(id="qwen")
-    ag = make_agent(up, id="agent-x", model="model-x")
-    chunk = _meta_sse_chunk(ag)
-    text = chunk.decode()
-    line = next(l for l in text.split("\n") if l.startswith("data: "))
-    data = json.loads(line[6:])
-    rc = data["choices"][0]["delta"]["reasoning_content"]
-    assert "agent-x" in rc
-    assert "model-x" in rc
-    assert "qwen" in rc
-
-
-# ── force_non_stream SSE wrapping ─────────────────────────────────────────────
-
-def _make_json_resp(content: str, model: str = "qwen-mt-plus") -> JSONResponse:
-    data = {
-        "id": "chatcmpl-test",
-        "model": model,
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+def test_non_stream_forward_prepends_meta_and_calls_callback():
+    model = make_model(mid="qwen4-max", upstream_model="qwen4-max")
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "model": "qwen4-max",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "你好", "reasoning_content": "raw"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 2},
     }
-    return JSONResponse(content=data)
+    captured = {}
+
+    def on_complete(content, rc, finish, usage, ok, status):
+        captured.update(content=content, rc=rc, finish=finish, usage=usage, ok=ok, status=status)
+
+    async def run():
+        with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(post_resp=resp)):
+            out = await proxy.forward({"model": "qwen4-max", "messages": []}, model, "low", False, False, on_complete)
+        return out
+
+    out = asyncio.run(run())
+    assert out.status_code == 200
+    assert out.headers["X-Cache"] == "MISS"
+    body = json.loads(out.body)
+    assert "qwen4-max" in body["choices"][0]["message"]["reasoning_content"]
+    assert body["choices"][0]["message"]["reasoning_content"].endswith("raw")
+    assert captured == {"content": "你好", "rc": "raw", "finish": "stop", "usage": {"prompt_tokens": 5, "completion_tokens": 2}, "ok": True, "status": 200}
 
 
-def _collect_stream(stream_resp) -> list[dict]:
-    """Drain a StreamingResponse and return parsed SSE data objects."""
-    async def _drain():
-        chunks = []
-        async for chunk in stream_resp.body_iterator:
-            if isinstance(chunk, bytes):
-                for line in chunk.decode().split("\n"):
-                    line = line.strip()
-                    if line.startswith("data: ") and not line.endswith("[DONE]"):
-                        chunks.append(json.loads(line[6:]))
+def test_stream_forward_accumulates_and_forwards():
+    model = make_model(mid="deepseek-flash", upstream_model="deepseek-flash")
+    lines = [
+        'data: {"id":"1","object":"chat.completion.chunk","model":"deepseek-flash","choices":[{"index":0,"delta":{"reasoning_content":"思考"},"finish_reason":null}]}',
+        "",
+        'data: {"id":"1","object":"chat.completion.chunk","model":"deepseek-flash","choices":[{"index":0,"delta":{"content":"你"},"finish_reason":null}]}',
+        "",
+        'data: {"id":"1","object":"chat.completion.chunk","model":"deepseek-flash","choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}',
+        "",
+        "data: [DONE]",
+        "",
+    ]
+    captured = {}
+
+    def on_complete(content, rc, finish, usage, ok, status):
+        captured.update(content=content, rc=rc, finish=finish, ok=ok, status=status)
+
+    async def run():
+        with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(stream_resp=FakeStreamResponse(lines))):
+            resp = await proxy.forward({"model": "deepseek-flash", "messages": []}, model, "low", True, False, on_complete)
+            chunks = [c async for c in resp.body_iterator]
         return chunks
-    return asyncio.run(_drain())
+
+    chunks = asyncio.run(run())
+    joined = b"".join(chunks).decode("utf-8")
+    assert "deepseek-flash" in joined
+    assert "data: [DONE]" in joined
+    assert captured == {"content": "你好", "rc": "思考", "finish": "stop", "ok": True, "status": 200}
 
 
-def test_json_to_sse_stream_emits_meta_first():
-    up = make_upstream(id="qwen")
-    ag = make_agent(up, id="plus-agent", model="qwen-mt-plus")
-    resp = _json_to_sse_stream(_make_json_resp("翻译结果"), ag)
-    chunks = _collect_stream(resp)
-    assert "reasoning_content" in chunks[0]["choices"][0]["delta"]
-    assert "plus-agent" in chunks[0]["choices"][0]["delta"]["reasoning_content"]
+def test_upstream_error_mapped_to_openai_error():
+    model = make_model()
+    resp = MagicMock()
+    resp.status_code = 429
+    resp.content = b'{"error":{"message":"rate limit","type":"rate_limit_error","code":"429"}}'
 
+    async def run():
+        with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(post_resp=resp)):
+            await proxy.forward({"model": "m", "messages": []}, model, "low", False, False)
 
-def test_json_to_sse_stream_emits_content():
-    up = make_upstream(id="qwen")
-    ag = make_agent(up, id="plus-agent", model="qwen-mt-plus")
-    resp = _json_to_sse_stream(_make_json_resp("翻译结果"), ag)
-    chunks = _collect_stream(resp)
-    content_chunks = [c for c in chunks if c["choices"][0]["delta"].get("content")]
-    assert any("翻译结果" in c["choices"][0]["delta"]["content"] for c in content_chunks)
-
-
-def test_json_to_sse_stream_ends_with_done():
-    up = make_upstream(id="qwen")
-    ag = make_agent(up, id="plus-agent", model="qwen-mt-plus")
-
-    async def _check_done():
-        raw = b""
-        async for chunk in _json_to_sse_stream(_make_json_resp("x"), ag).body_iterator:
-            if isinstance(chunk, bytes):
-                raw += chunk
-        return raw
-
-    raw = asyncio.run(_check_done())
-    assert b"data: [DONE]" in raw
+    with pytest.raises(OpenAIHTTPError) as exc:
+        asyncio.run(run())
+    assert exc.value.status_code == 429
+    assert exc.value.message == "rate limit"

@@ -1,44 +1,26 @@
-# 翻译模型与路由
+# 模型与路由（v2）
 
-2026-09-29（UTC）更新。部署配置 `config.yaml` 含凭据，不进入 Git。
+所有有效 API Key 权限一致，均可通过 `GET /v1/models`（或别名 `GET /models`）获取全部可用模型，并通过 `POST /v1/chat/completions` 的 `model` 字段显式选择。已移除多租户分 Key 路由、自动升级机制及 Claude 上游。
 
-| 租户 | 默认代理 / 模型 | 重复请求加强档 |
-|------|-----------------|----------------|
-| starsector_translate_qwen | starsector-qwen-max / qwen3.8-max，不思考 | starsector-qwen-max-thinking / 同模型，thinking_budget=2000 |
-| starsector_translate_deepseek | starsector-deepseek-chat / deepseek-flash，thinking.type=disabled | starsector-deepseek-reasoner / 同模型，thinking.type=enabled |
-| starsector_translate_glm | starsector-glm / glm-5.3，reasoning_effort=low | starsector-glm-thinking / 同模型，reasoning_effort=high |
-| starsector_translate_qwen_mt | starsector-qwen-mt-flash / qwen-mt-flash | starsector-qwen-mt-plus / qwen-mt-plus |
+## 当前模型清单（2026-12-26 实测通过）
 
-Qwen 通用代理使用既有 `aliyun-sig` 新加坡上游；Qwen-MT 使用 `aliyun-us`。通用 Qwen Plus 及旧 qwen-max 配置已移除；Qwen-MT Plus 是独立的专用翻译模型，继续保留。DeepSeek 的代理 ID 为兼容历史保留，实际模型为 V4.1 Flash 的 `deepseek-flash`。
+| 模型 ID | 上游 ID | 协议 / 端点 | `thinking_mode` | 支持的 `reasoning_effort` | 默认档位 | 备注 |
+|---|---|---|---|---|---|---|
+| `qwen4-max` | `aliyun-sig` | OpenAI 兼容 | `qwen` | `none`, `low`, `high`, `xhigh` | `low` | `none` 映射为 `enable_thinking=false`；`user_prefix` 注入 |
+| `qwen-mt-plus` | `aliyun-us` | OpenAI 兼容 | `none` | 无（忽略思考参数） | 无 | `translation_options` 注入术语；原生流式会返回累积全文，启用 `force_non_stream: true` 转 SSE |
+| `glm-5.4` | `zhipu-intl` | OpenAI 兼容 | `glm_always_on` | `low`, `high`, `max` | `low` | 上游强制思考，不支持 `none` |
+| `deepseek-flash` | `deepseek-cn` | OpenAI 兼容 | `deepseek` | `none`, `low`, `high`, `max` | `low` | `none` → `thinking.type=disabled`，其余 → `enabled` + `reasoning_effort` |
+| `gpt-6.3-astra` | `openai-main` | OpenAI Chat Completions | `openai_effort` | `low`, `medium`, `high`, `xhigh` | `low` | 不支持 `none`；使用 `max_completion_tokens` |
+| `gemini-4-neon` | `google-main` | OpenAI 兼容 | `gemini_effort` | `low`, `medium`, `high`, `xhigh` | `low` | 官方 `v1beta/openai/chat/completions` |
+| `gemini-4-carbon` | `google-main` | OpenAI 兼容 | `gemini_effort` | `low`, `medium`, `high` | `low` | 官方 `v1beta/openai/chat/completions` |
 
-## 配置行为
+对模型传不支持的 `reasoning_effort` 会返回 `HTTP 400`（错误码 `unsupported_reasoning_effort`）并列出可用值。
 
-- Upstream → Agent → Tenant：客户端 `model` 始终被代理配置覆盖。`available_models` 是清单，不会自动发现新模型，也不承担运行时模型校验。
-- 同一密钥、同一 IP 的相同 messages 在默认 600 秒内重发，切换到加强代理；这不是上游失败自动重试。
-- 每个入口的客户端消息总长度上限为 10000 字符；注入的提示词与术语另外占用上游 token。
-- 三条通用模型线路的 `max_tokens` 均为 16384，避免旧 3000 上限截断长译文或思考。上限并非固定消耗量。
-- Qwen 使用 `enable_thinking`；DeepSeek 与 GLM 使用 `extra_body.thinking`。配置原生 thinking 时删除客户端的 `enable_thinking`，保留配置优先级。GLM-5.3 始终开启思考。
-- 配置了 `reasoning_effort` 时清除客户端 `thinking_budget`；配置了 `thinking_budget` 时清除客户端 `reasoning_effort`，避免 Qwen 参数互斥错误。
-- Qwen-MT 保留 `translation_options` 术语注入；MT Plus 保留非流式请求转 SSE。
+## 缓存与思考标注
 
-## 验证和发布
-
-在仓库根目录创建隔离 Python 环境，安装 `proxy-server/requirements.txt` 和 `pytest`，从 `proxy-server/` 执行 `python -X utf8 -m pytest -q`。Python 3.14 使用 `asyncio.run` 驱动测试协程。
-
-发布前备份线上配置和镜像，用候选配置验证 8 个代理的真实翻译，再只重建 `proxy-server`。配置与代码必须配套发布，不能只替换模型名。测试默认/加强档、SSE、占位符、术语、换行、CORS、长度限制；发布后查 Loki。保留旧配置和镜像用于回滚，但旧模型名是否仍受供应商支持须另行验证。
-
-官方资料：[Qwen 模型](https://www.alibabacloud.com/help/en/model-studio/models)、[GLM-5.3](https://docs.z.ai/guides/llm/glm-5.3)、[DeepSeek 更新](https://api-docs.deepseek.com/updates/)。
-
-## 新增翻译线路（2026-09-29）
-
-| 租户 | 默认代理 / 模型 | 重复请求加强代理 / 模型 |
-|---|---|---|
-| starsector_translate_openai | starsector-openai / gpt-6-sol，none | starsector-openai-thinking / gpt-6-astra，high |
-| starsector_translate_claude | starsector-claude / claude-opus-5-5，low | starsector-claude-thinking / claude-opus-5-5，high |
-| starsector_translate_gemini | starsector-gemini / gemini-3.8-flash，low | starsector-gemini-thinking / gemini-3.8-flash，high |
-
-三个新租户分别使用独立 Key，旧租户及其 Key 保留。仍通过 Key 唯一识别租户，客户端 model 由代理覆盖。同 Key、同 IP、相同 messages 在 600 秒内重复请求触发加强档。限制继承现有翻译租户：一条 user 消息、10000 字符、ParaTranz Origin/Referer；沿用生产提示词和术语表。
-
-OpenAI 与 Gemini 使用官方 Chat Completions 兼容接口，输出上限 16384；OpenAI 使用 max_completion_tokens，Gemini 使用 max_tokens。Claude 使用 protocol: anthropic，原生 Messages 请求的 output_config.effort 区分 low/high，max_tokens=16384。Claude 适配器仅支持纯文本翻译，过滤思考块，转换普通及流式输出、用量和停止原因；中途错误或缺少 message_stop 返回 SSE error，不伪造成功结束。Chat 流式响应先解压后转发。
-
-配置和真实密钥放在不入库的 config.yaml；config.yaml.example 提供完整占位符示例。配置加载会拒绝重复租户 Key。
+- 缓存键在完成系统提示词注入、术语匹配与注入、模型路由、`extra_body` 合并、`max_tokens`/`max_completion_tokens` 与 `reasoning_effort` 归一化**之后**计算。
+- 剔除 `stream` 与 `stream_options`，让流式与非流式共享同一缓存；其余请求体按 `sort_keys=True` 序列化后取 `SHA-256`。
+- 存储于独立 SQLite `data/cache.db`（WAL），默认 `ttl_seconds: 2592000`（30 天）、`max_entries: 50000`（按 `last_hit_at` LRU 淘汰）。
+- 仅缓存 HTTP 200、`finish_reason == "stop"` 且 `content` 非空的完整响应；进程内按 `cache_key` 使用 singleflight 避免并发穿透。
+- 命中返回响应头 `X-Cache: HIT`，并在 `reasoning_content` 头部前置标注 `[缓存命中]` 及模型、思考档位和首次生成时间（UTC），后接原始 `reasoning_content`（若有）。
+- 传入请求头 `Cache-Control: no-cache` 可跳过读取并刷新缓存。
