@@ -114,11 +114,13 @@ def test_example_config_is_valid():
     assert cfg.cache.ttl_seconds == 0
     assert cfg.cache.max_entries == 0
     assert cfg.cache.force_refresh_window_seconds == 120
+    expected_defaults = {
+        "qwen-mt-plus": None,
+        "gemini-4-carbon": "low",
+        "gemini-4-neon": "medium",
+    }
     for mid, model in cfg.models.items():
-        if mid == "qwen-mt-plus":
-            assert model.default_reasoning_effort is None
-        else:
-            assert model.default_reasoning_effort == "high"
+        assert model.default_reasoning_effort == expected_defaults.get(mid, "high")
 
 
 def test_cache_defaults_never_expire(tmp_path):
