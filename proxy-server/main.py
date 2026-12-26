@@ -39,6 +39,15 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="fossic-ai-proxy", lifespan=lifespan)
 
 
+def _get_client_ip(request: Request) -> str | None:
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        first = xff.split(",")[0].strip()
+        if first:
+            return first
+    return request.client.host if request.client else None
+
+
 def _cors_headers(origin: str) -> dict[str, str]:
     if app_config is None or not origin:
         return {}
@@ -222,6 +231,7 @@ async def chat_completions(
     )
     cache_control = request.headers.get("cache-control", "").lower()
     bypass_cache_read = "no-cache" in cache_control
+    client_ip = _get_client_ip(request)
 
     cache_key = compute_cache_key(upstream_body)
     origin = request.headers.get("origin", "")
@@ -260,9 +270,13 @@ async def chat_completions(
         )
 
     if response_cache is not None and response_cache.config.enabled:
-        if not bypass_cache_read:
+        force_refresh = response_cache.should_force_refresh(client_ip, cache_key)
+        refresh_window = response_cache.config.force_refresh_window_seconds
+
+        if not bypass_cache_read and not force_refresh:
             cached = response_cache.get(cache_key)
             if cached is not None:
+                response_cache.record_response(client_ip, cache_key)
                 log.info(
                     f"[{api_key.name}] HIT {model.id} effort={effective_effort} "
                     f"stream={client_stream} key={cache_key[:12]}"
@@ -275,9 +289,10 @@ async def chat_completions(
         await sf_cm.__aenter__()
         release_in_stream = False
         try:
-            if not bypass_cache_read:
+            if not bypass_cache_read and not force_refresh:
                 cached = response_cache.get(cache_key)
                 if cached is not None:
+                    response_cache.record_response(client_ip, cache_key)
                     log.info(
                         f"[{api_key.name}] HIT(sf) {model.id} effort={effective_effort} "
                         f"stream={client_stream} key={cache_key[:12]}"
@@ -285,8 +300,15 @@ async def chat_completions(
                     log_usage(True, len(cached.content), 200, cached.usage)
                     return attach_cors(serve_cached(cached, client_stream, include_usage))
 
+            if force_refresh:
+                cache_status = "REFRESH"
+            elif bypass_cache_read:
+                cache_status = "BYPASS"
+            else:
+                cache_status = "MISS"
+
             log.info(
-                f"[{api_key.name}] MISS {model.id}->{model.upstream.id}/{model.upstream_model} "
+                f"[{api_key.name}] {cache_status} {model.id}->{model.upstream.id}/{model.upstream_model} "
                 f"effort={effective_effort} stream={client_stream} chars={input_chars}"
             )
 
@@ -298,17 +320,19 @@ async def chat_completions(
                 ok: bool,
                 status_code: int,
             ) -> None:
-                if ok and finish_reason == "stop" and content:
-                    response_cache.put(
-                        cache_key=cache_key,
-                        model_id=model.id,
-                        upstream_model=model.upstream_model,
-                        reasoning_effort=effective_effort,
-                        content=content,
-                        reasoning_content=reasoning_content,
-                        finish_reason=finish_reason,
-                        usage=usage,
-                    )
+                if ok:
+                    response_cache.record_response(client_ip, cache_key)
+                    if finish_reason == "stop" and content:
+                        response_cache.put(
+                            cache_key=cache_key,
+                            model_id=model.id,
+                            upstream_model=model.upstream_model,
+                            reasoning_effort=effective_effort,
+                            content=content,
+                            reasoning_content=reasoning_content,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                        )
                 log_usage(False, len(content) if content else 0, status_code, usage)
 
             resp = await forward(
@@ -318,6 +342,8 @@ async def chat_completions(
                 client_stream=client_stream,
                 include_usage=include_usage,
                 on_complete=on_complete,
+                cache_status=cache_status,
+                refresh_window_seconds=refresh_window,
             )
             if isinstance(resp, StreamingResponse):
                 release_in_stream = True
@@ -342,7 +368,7 @@ async def chat_completions(
 
     # Cache disabled path
     log.info(
-        f"[{api_key.name}] BYPASS {model.id}->{model.upstream.id}/{model.upstream_model} "
+        f"[{api_key.name}] DISABLED {model.id}->{model.upstream.id}/{model.upstream_model} "
         f"effort={effective_effort} stream={client_stream} chars={input_chars}"
     )
 
@@ -363,5 +389,6 @@ async def chat_completions(
         client_stream=client_stream,
         include_usage=include_usage,
         on_complete=on_complete_nocache,
+        cache_status="DISABLED",
     )
     return attach_cors(resp)

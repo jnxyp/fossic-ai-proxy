@@ -164,3 +164,4 @@ cache:
   db_path: data/cache.db
   ttl_seconds: 0
   max_entries: 0
+  force_refresh_window_seconds: 120

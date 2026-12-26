@@ -14,10 +14,32 @@ from errors import OpenAIHTTPError
 TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=5.0)
 
 
-def format_miss_meta(model: ModelConfig, reasoning_effort: str | None) -> str:
+def format_miss_meta(
+    model: ModelConfig,
+    reasoning_effort: str | None,
+    cache_status: str = "MISS",
+    refresh_window_seconds: int = 120,
+) -> str:
     effort_text = f"，思考档位 {reasoning_effort}" if reasoning_effort else ""
+    if cache_status == "REFRESH":
+        return (
+            f"[强制重译] 检测到同来源 IP 在 {refresh_window_seconds} 秒内重复请求相同内容，"
+            f"已跳过缓存重新调用模型「{model.id}」"
+            f"（上游 {model.upstream.id}，实际模型 {model.upstream_model}{effort_text}）并更新缓存。\n\n"
+        )
+    if cache_status == "BYPASS":
+        return (
+            f"[跳过缓存] 请求头包含 Cache-Control: no-cache，"
+            f"本次请求由模型「{model.id}」处理"
+            f"（上游 {model.upstream.id}，实际模型 {model.upstream_model}{effort_text}）并更新缓存。\n\n"
+        )
+    if cache_status == "DISABLED":
+        return (
+            f"[缓存未启用] 本次请求由模型「{model.id}」处理"
+            f"（上游 {model.upstream.id}，实际模型 {model.upstream_model}{effort_text}）。\n\n"
+        )
     return (
-        f"本次请求由模型「{model.id}」处理"
+        f"[缓存未命中] 本次请求由模型「{model.id}」处理"
         f"（上游 {model.upstream.id}，实际模型 {model.upstream_model}{effort_text}）。\n\n"
     )
 
@@ -203,6 +225,8 @@ async def forward(
     client_stream: bool,
     include_usage: bool,
     on_complete: Callable[[str, str, str | None, dict | None, bool, int], None] | None = None,
+    cache_status: str = "MISS",
+    refresh_window_seconds: int = 120,
 ) -> JSONResponse | StreamingResponse:
     """
     Forward normalized OpenAI request to upstream.
@@ -213,7 +237,8 @@ async def forward(
         "Authorization": f"Bearer {model.upstream.api_key}",
         "Content-Type": "application/json",
     }
-    meta = format_miss_meta(model, reasoning_effort)
+    meta = format_miss_meta(model, reasoning_effort, cache_status, refresh_window_seconds)
+    resp_headers = {"X-Cache": cache_status}
     use_non_stream = (not client_stream) or model.force_non_stream
 
     if use_non_stream:
@@ -258,14 +283,14 @@ async def forward(
                     response_id=rid,
                 ),
                 media_type="text/event-stream",
-                headers={"X-Cache": "MISS"},
+                headers=resp_headers,
             )
 
         data["model"] = model.id
         if "choices" in data and data["choices"]:
             msg = data["choices"][0].setdefault("message", {})
             msg["reasoning_content"] = meta + (msg.get("reasoning_content") or "")
-        return JSONResponse(content=data, status_code=200, headers={"X-Cache": "MISS"})
+        return JSONResponse(content=data, status_code=200, headers=resp_headers)
 
     # Streaming pass-through with SSE framing and accumulation
     body_to_send = dict(upstream_body)
@@ -381,5 +406,5 @@ async def forward(
     return StreamingResponse(
         stream_gen(),
         media_type="text/event-stream",
-        headers={"X-Cache": "MISS"},
+        headers=resp_headers,
     )

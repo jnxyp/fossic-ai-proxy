@@ -46,6 +46,7 @@ class CacheConfig:
     db_path: str = "data/cache.db"
     ttl_seconds: int = 0  # 0 = never expire
     max_entries: int = 0  # 0 = unlimited
+    force_refresh_window_seconds: int = 120  # same IP repeat within window forces refresh; 0 = disabled
 
 
 @dataclass
@@ -218,15 +219,19 @@ def load_config(path: str = "config.yaml") -> AppConfig:
     raw_cache = raw.get("cache") or {}
     ttl_seconds = int(raw_cache.get("ttl_seconds", 0))
     max_entries = int(raw_cache.get("max_entries", 0))
+    force_refresh_window_seconds = int(raw_cache.get("force_refresh_window_seconds", 120))
     if ttl_seconds < 0:
         raise ValueError("cache.ttl_seconds must be >= 0")
     if max_entries < 0:
         raise ValueError("cache.max_entries must be >= 0")
+    if force_refresh_window_seconds < 0:
+        raise ValueError("cache.force_refresh_window_seconds must be >= 0")
     cache = CacheConfig(
         enabled=bool(raw_cache.get("enabled", True)),
         db_path=str(raw_cache.get("db_path", "data/cache.db")),
         ttl_seconds=ttl_seconds,
         max_entries=max_entries,
+        force_refresh_window_seconds=force_refresh_window_seconds,
     )
 
     log_level = str(raw.get("log_level", "info"))

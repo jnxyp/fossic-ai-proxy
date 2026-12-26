@@ -77,3 +77,23 @@ def test_singleflight_serializes_same_key(tmp_path):
     asyncio.run(runner())
     assert order in (["start-a", "end-a", "start-b", "end-b"], ["start-b", "end-b", "start-a", "end-a"])
     assert cache._inflight == {}
+
+
+def test_force_refresh_window_scoped_to_ip_and_key(tmp_path):
+    cache = ResponseCache(CacheConfig(enabled=True, db_path=str(tmp_path / "cache.db"), force_refresh_window_seconds=120))
+    assert cache.should_force_refresh("1.1.1.1", "k1") is False
+
+    cache.record_response("1.1.1.1", "k1")
+    assert cache.should_force_refresh("1.1.1.1", "k1") is True
+    assert cache.should_force_refresh("2.2.2.2", "k1") is False
+    assert cache.should_force_refresh("1.1.1.1", "k2") is False
+
+    # Simulate window expiry
+    cache._last_returned[("1.1.1.1", "k1")] -= 121
+    assert cache.should_force_refresh("1.1.1.1", "k1") is False
+
+
+def test_force_refresh_disabled_when_window_zero(tmp_path):
+    cache = ResponseCache(CacheConfig(enabled=True, db_path=str(tmp_path / "cache.db"), force_refresh_window_seconds=0))
+    cache.record_response("1.1.1.1", "k1")
+    assert cache.should_force_refresh("1.1.1.1", "k1") is False
