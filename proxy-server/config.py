@@ -44,8 +44,8 @@ class LimitsConfig:
 class CacheConfig:
     enabled: bool = True
     db_path: str = "data/cache.db"
-    ttl_seconds: int = 2592000  # 30 days
-    max_entries: int = 50000
+    ttl_seconds: int = 0  # 0 = never expire
+    max_entries: int = 0  # 0 = unlimited
 
 
 @dataclass
@@ -216,8 +216,8 @@ def load_config(path: str = "config.yaml") -> AppConfig:
     )
 
     raw_cache = raw.get("cache") or {}
-    ttl_seconds = int(raw_cache.get("ttl_seconds", 2592000))
-    max_entries = int(raw_cache.get("max_entries", 50000))
+    ttl_seconds = int(raw_cache.get("ttl_seconds", 0))
+    max_entries = int(raw_cache.get("max_entries", 0))
     if ttl_seconds < 0:
         raise ValueError("cache.ttl_seconds must be >= 0")
     if max_entries < 0:

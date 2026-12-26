@@ -47,7 +47,7 @@ models:
     system_prompt_position: user_prefix
     glossary_file: starsector-terms.json
     thinking_mode: qwen
-    default_reasoning_effort: low
+    default_reasoning_effort: high
     max_tokens_field: max_tokens
     default_max_tokens: 16384
 
@@ -76,7 +76,7 @@ models:
     system_prompt_file: starsector-zh.txt
     glossary_file: starsector-terms.json
     thinking_mode: glm_always_on
-    default_reasoning_effort: low
+    default_reasoning_effort: high
     max_tokens_field: max_tokens
     default_max_tokens: 16384
 
@@ -88,7 +88,7 @@ models:
     system_prompt_position: user_prefix
     glossary_file: starsector-terms.json
     thinking_mode: deepseek
-    default_reasoning_effort: low
+    default_reasoning_effort: high
     max_tokens_field: max_tokens
     default_max_tokens: 16384
 
@@ -99,7 +99,7 @@ models:
     system_prompt_file: starsector-zh.txt
     glossary_file: starsector-terms.json
     thinking_mode: openai_effort
-    default_reasoning_effort: low
+    default_reasoning_effort: high
     max_tokens_field: max_completion_tokens
     default_max_tokens: 16384
 
@@ -111,7 +111,7 @@ models:
     glossary_file: starsector-terms.json
     thinking_mode: gemini_effort
     allowed_reasoning_efforts: [low, medium, high, xhigh]
-    default_reasoning_effort: low
+    default_reasoning_effort: high
     max_tokens_field: max_tokens
     default_max_tokens: 16384
 
@@ -123,7 +123,7 @@ models:
     glossary_file: starsector-terms.json
     thinking_mode: gemini_effort
     allowed_reasoning_efforts: [low, medium, high]
-    default_reasoning_effort: low
+    default_reasoning_effort: high
     max_tokens_field: max_tokens
     default_max_tokens: 16384
 
@@ -145,5 +145,5 @@ limits:
 cache:
   enabled: true
   db_path: data/cache.db
-  ttl_seconds: 2592000
-  max_entries: 50000
+  ttl_seconds: 0
+  max_entries: 0

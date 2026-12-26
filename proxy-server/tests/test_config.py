@@ -110,3 +110,18 @@ def test_example_config_is_valid():
     }
     assert "anthropic-main" not in cfg.upstreams
     assert cfg.log_level == "info"
+    assert cfg.cache.ttl_seconds == 0
+    assert cfg.cache.max_entries == 0
+    for mid, model in cfg.models.items():
+        if mid == "qwen-mt-plus":
+            assert model.default_reasoning_effort is None
+        else:
+            assert model.default_reasoning_effort == "high"
+
+
+def test_cache_defaults_never_expire(tmp_path):
+    minimal = BASE_CONFIG.split("    cache:")[0]
+    cfg = config_module.load_config(write_yaml(tmp_path, minimal))
+    assert cfg.cache.enabled is True
+    assert cfg.cache.ttl_seconds == 0
+    assert cfg.cache.max_entries == 0
