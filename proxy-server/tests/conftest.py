@@ -34,6 +34,8 @@ def make_model(
     max_tokens_field: str = "max_tokens",
     default_max_tokens: int | None = 16384,
     force_non_stream: bool = False,
+    include_thoughts: bool = False,
+    thinking_heartbeat: bool = False,
     extra_body: dict | None = None,
 ) -> ModelConfig:
     up = upstream or make_upstream()
@@ -52,6 +54,8 @@ def make_model(
         max_tokens_field=max_tokens_field,
         default_max_tokens=default_max_tokens,
         force_non_stream=force_non_stream,
+        include_thoughts=include_thoughts,
+        thinking_heartbeat=thinking_heartbeat,
         extra_body=dict(extra_body or {}),
     )
     m.upstream = up

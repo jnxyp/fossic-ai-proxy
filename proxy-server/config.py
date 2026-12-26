@@ -65,6 +65,8 @@ class ModelConfig:
     max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     default_max_tokens: Optional[int] = None
     force_non_stream: bool = False
+    include_thoughts: bool = False
+    thinking_heartbeat: bool = False
     extra_body: dict = field(default_factory=dict)
     upstream: UpstreamConfig = field(init=False)
 
@@ -183,6 +185,8 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             max_tokens_field=max_tokens_field,
             default_max_tokens=m.get("default_max_tokens"),
             force_non_stream=bool(m.get("force_non_stream", False)),
+            include_thoughts=bool(m.get("include_thoughts", False)),
+            thinking_heartbeat=bool(m.get("thinking_heartbeat", False)),
             extra_body=dict(m.get("extra_body") or {}),
         )
         model.upstream = upstreams[upstream_id]

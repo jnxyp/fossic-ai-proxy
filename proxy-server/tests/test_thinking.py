@@ -73,6 +73,26 @@ def test_gemini_carbon_allowed_efforts_override():
     assert payload == {"reasoning_effort": "medium"}
 
 
+def test_gemini_include_thoughts_uses_thinking_config_only():
+    model = make_model(
+        thinking_mode="gemini_effort",
+        allowed_reasoning_efforts=("low", "medium", "high"),
+        default_reasoning_effort="low",
+        include_thoughts=True,
+    )
+    payload = {"reasoning_effort": "high"}
+    assert apply_thinking(payload, model, "medium") == "medium"
+    assert "reasoning_effort" not in payload
+    assert payload["extra_body"] == {
+        "google": {
+            "thinking_config": {
+                "thinking_level": "medium",
+                "include_thoughts": True,
+            }
+        }
+    }
+
+
 def test_none_mode_strips_all_thinking_fields():
     model = make_model(thinking_mode="none")
     payload = {

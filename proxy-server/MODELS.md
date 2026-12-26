@@ -10,9 +10,9 @@
 | `qwen-mt-plus` | `aliyun-us` | OpenAI 兼容 | `none` | 无（忽略思考参数） | 无 | `translation_options` 注入术语；原生流式会返回累积全文，启用 `force_non_stream: true` 转 SSE |
 | `glm-5.4` | `zhipu-intl` | OpenAI 兼容 | `glm_always_on` | `low`, `high`, `max` | `high` | 上游强制思考，不支持 `none` |
 | `deepseek-flash` | `deepseek-cn` | OpenAI 兼容 | `deepseek` | `none`, `low`, `high`, `max` | `high` | `none` → `thinking.type=disabled`，其余 → `enabled` + `reasoning_effort` |
-| `gpt-6.3-astra` | `openai-main` | OpenAI Chat Completions | `openai_effort` | `low`, `medium`, `high`, `xhigh` | `high` | 不支持 `none`；使用 `max_completion_tokens` |
-| `gemini-4-neon` | `google-main` | OpenAI 兼容 | `gemini_effort` | `low`, `medium`, `high`, `xhigh` | `medium` | 官方 `v1beta/openai/chat/completions` |
-| `gemini-4-carbon` | `google-main` | OpenAI 兼容 | `gemini_effort` | `low`, `medium`, `high` | `low` | 官方 `v1beta/openai/chat/completions` |
+| `gpt-6.3-astra` | `openai-main` | OpenAI Chat Completions | `openai_effort` | `low`, `medium`, `high`, `xhigh` | `high` | 不支持 `none`；使用 `max_completion_tokens`；启用 `thinking_heartbeat: true`（等待首字期间每秒发送 `.` 心跳，不写入缓存） |
+| `gemini-4-neon` | `google-main` | OpenAI 兼容 | `gemini_effort` | `low`, `medium`, `high`, `xhigh` | `medium` | 官方 `v1beta/openai/chat/completions`；启用 `include_thoughts: true`，`<thought>` 剥离至 `reasoning_content` |
+| `gemini-4-carbon` | `google-main` | OpenAI 兼容 | `gemini_effort` | `low`, `medium`, `high` | `low` | 官方 `v1beta/openai/chat/completions`；启用 `include_thoughts: true`，`<thought>` 剥离至 `reasoning_content` |
 | `kimi-k3.1-pro` | `moonshot-cn` | OpenAI 兼容 | `kimi_effort` | `none`, `low`, `high`, `max` | `high` | Moonshot 官方 `https://api.moonshot.cn/v1/chat/completions` |
 
 对模型传不支持的 `reasoning_effort` 会返回 `HTTP 400`（错误码 `unsupported_reasoning_effort`）并列出可用值。

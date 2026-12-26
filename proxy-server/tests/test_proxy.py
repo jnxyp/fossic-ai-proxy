@@ -127,3 +127,94 @@ def test_upstream_error_mapped_to_openai_error():
         asyncio.run(run())
     assert exc.value.status_code == 429
     assert exc.value.message == "rate limit"
+
+
+def test_extract_thought_tags_non_stream():
+    t, c = proxy.extract_thought_tags("<thought>thinking here</thought>\n\n你好，舰长。")
+    assert t == "thinking here"
+    assert c == "你好，舰长。"
+
+    t2, c2 = proxy.extract_thought_tags("纯译文")
+    assert t2 == ""
+    assert c2 == "纯译文"
+
+
+def test_thought_tag_splitter_across_chunk_boundaries():
+    splitter = proxy.ThoughtTagSplitter()
+    pieces = ["<tho", "ught>步骤1", "\n步骤2</tho", "ught>\n\n", "你好，<", "舰长>"]
+    r_all, c_all = [], []
+    for p in pieces:
+        r, c = splitter.feed(p)
+        r_all.append(r)
+        c_all.append(c)
+    r, c = splitter.flush()
+    r_all.append(r)
+    c_all.append(c)
+    assert "".join(r_all) == "步骤1\n步骤2"
+    assert "".join(c_all) == "你好，<舰长>"
+
+
+def test_non_stream_gemini_extracts_thought_into_reasoning_content():
+    model = make_model(mid="gemini-4-neon", upstream_model="gemini-4-neon", include_thoughts=True)
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {
+        "id": "chatcmpl-g1",
+        "object": "chat.completion",
+        "model": "gemini-4-neon",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "<thought>评估语气</thought>\n\n你好，舰长。"},
+            "finish_reason": "stop",
+        }],
+    }
+    captured = {}
+
+    def on_complete(content, rc, finish, usage, ok, status):
+        captured.update(content=content, rc=rc, finish=finish, ok=ok)
+
+    async def run():
+        with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(post_resp=resp)):
+            return await proxy.forward({"model": "gemini-4-neon", "messages": []}, model, "medium", False, False, on_complete)
+
+    out = asyncio.run(run())
+    body = json.loads(out.body)
+    assert body["choices"][0]["message"]["content"] == "你好，舰长。"
+    assert "评估语气" in body["choices"][0]["message"]["reasoning_content"]
+    assert captured["content"] == "你好，舰长。"
+    assert captured["rc"] == "评估语气"
+
+
+def test_stream_thinking_heartbeat_emits_dots_without_polluting_cache():
+    model = make_model(mid="gpt-6.3-astra", upstream_model="gpt-6.3-astra-fast", thinking_heartbeat=True)
+
+    class SlowStreamResponse:
+        status_code = 200
+
+        async def aiter_lines(self):
+            await asyncio.sleep(1.25)
+            yield 'data: {"id":"hb1","object":"chat.completion.chunk","model":"gpt-6.3-astra-fast","choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":"stop"}]}'
+            yield ""
+            yield "data: [DONE]"
+            yield ""
+
+        async def aclose(self):
+            pass
+
+    captured = {}
+
+    def on_complete(content, rc, finish, usage, ok, status):
+        captured.update(content=content, rc=rc, finish=finish, ok=ok)
+
+    async def run():
+        with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(stream_resp=SlowStreamResponse())):
+            resp = await proxy.forward({"model": "gpt-6.3-astra", "messages": []}, model, "high", True, False, on_complete)
+            return [c async for c in resp.body_iterator]
+
+    chunks = asyncio.run(run())
+    text = b"".join(chunks).decode("utf-8")
+    assert '"reasoning_content": "."' in text
+    assert '"content": "你好"' in text
+    assert "data: [DONE]" in text
+    # Heartbeat dots must NEVER be persisted into cached reasoning_content!
+    assert captured == {"content": "你好", "rc": "", "finish": "stop", "ok": True}

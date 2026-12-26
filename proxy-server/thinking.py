@@ -89,7 +89,20 @@ def apply_thinking(payload: dict, model: ModelConfig, requested: object) -> str 
     elif mode == "glm_always_on":
         payload["thinking"] = {"type": "enabled"}
         payload["reasoning_effort"] = effort
-    elif mode in ("openai_effort", "gemini_effort", "kimi_effort"):
+    elif mode == "gemini_effort":
+        if model.include_thoughts:
+            # Google OpenAI-compat rejects having both reasoning_effort and thinking_config.
+            eb = dict(payload.get("extra_body") or {})
+            google_cfg = dict(eb.get("google") or {})
+            thinking_cfg = dict(google_cfg.get("thinking_config") or {})
+            thinking_cfg["thinking_level"] = effort
+            thinking_cfg["include_thoughts"] = True
+            google_cfg["thinking_config"] = thinking_cfg
+            eb["google"] = google_cfg
+            payload["extra_body"] = eb
+        else:
+            payload["reasoning_effort"] = effort
+    elif mode in ("openai_effort", "kimi_effort"):
         payload["reasoning_effort"] = effort
 
     return effort
