@@ -113,6 +113,7 @@ def test_example_config_is_valid():
     assert cfg.log_level == "info"
     assert cfg.cache.ttl_seconds == 0
     assert cfg.cache.max_entries == 0
+    assert cfg.cache.force_refresh_window_seconds == 120
     for mid, model in cfg.models.items():
         if mid == "qwen-mt-plus":
             assert model.default_reasoning_effort is None
@@ -126,3 +127,4 @@ def test_cache_defaults_never_expire(tmp_path):
     assert cfg.cache.enabled is True
     assert cfg.cache.ttl_seconds == 0
     assert cfg.cache.max_entries == 0
+    assert cfg.cache.force_refresh_window_seconds == 120

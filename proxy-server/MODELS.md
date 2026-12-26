@@ -38,5 +38,5 @@
 - 剔除 `stream` 与 `stream_options`，让流式与非流式共享同一缓存；其余请求体按 `sort_keys=True` 序列化后取 `SHA-256`。
 - 存储于独立 SQLite `data/cache.db`（WAL），默认 `ttl_seconds: 0`（永不过期）、`max_entries: 0`（不限条数，仅手动清理）；如需按时间过期或按条数 LRU 淘汰，可在配置中改为正整数。
 - 仅缓存 HTTP 200、`finish_reason == "stop"` 且 `content` 非空的完整响应；进程内按 `cache_key` 使用 singleflight 避免并发穿透。
-- 命中返回响应头 `X-Cache: HIT`，并在 `reasoning_content` 头部前置标注 `[缓存命中]` 及模型、思考档位和首次生成时间（UTC），后接原始 `reasoning_content`（若有）。
-- 传入请求头 `Cache-Control: no-cache` 可跳过读取并刷新缓存。
+- 强制重译机制：同一来源 IP（取 `X-Forwarded-For` 首值或客户端 IP）在上一条请求返回后 `force_refresh_window_seconds`（默认 `120` 秒，设为 `0` 可关闭）内再次请求相同 `cache_key`，跳过缓存重新调用上游并在成功完成后覆盖更新缓存。
+- 无论是否命中缓存，均在 `reasoning_content` 头部显著说明缓存状态，并配合 `X-Cache` 响应头返回：`[缓存命中]`（`HIT`）、`[缓存未命中]`（`MISS`）、`[强制重译]`（`REFRESH`）、`[跳过缓存]`（`BYPASS`，客户端传 `Cache-Control: no-cache`）或 `[缓存未启用]`（`DISABLED`）。

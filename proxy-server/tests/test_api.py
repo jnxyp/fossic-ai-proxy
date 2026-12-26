@@ -82,7 +82,16 @@ def test_cache_hit_across_keys_and_stream_modes(tmp_path, monkeypatch):
     _setup_app(tmp_path, monkeypatch, cache_enabled=True)
     call_count = 0
 
-    async def fake_forward(upstream_body, model, reasoning_effort, client_stream, include_usage, on_complete=None):
+    async def fake_forward(
+        upstream_body,
+        model,
+        reasoning_effort,
+        client_stream,
+        include_usage,
+        on_complete=None,
+        cache_status="MISS",
+        refresh_window_seconds=120,
+    ):
         nonlocal call_count
         call_count += 1
         if on_complete:
@@ -95,18 +104,19 @@ def test_cache_hit_across_keys_and_stream_modes(tmp_path, monkeypatch):
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "你好，船长。", "reasoning_content": "original thought"}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 12, "completion_tokens": 5},
             },
-            headers={"X-Cache": "MISS"},
+            headers={"X-Cache": cache_status},
         )
 
-    headers_a = {"Authorization": "Bearer sk-aaa", "Referer": "https://paratranz.cn/"}
-    headers_b = {"Authorization": "Bearer sk-bbb", "Referer": "https://paratranz.cn/"}
+    headers_a = {"Authorization": "Bearer sk-aaa", "Referer": "https://paratranz.cn/", "X-Forwarded-For": "1.1.1.1"}
+    headers_b = {"Authorization": "Bearer sk-bbb", "Referer": "https://paratranz.cn/", "X-Forwarded-For": "2.2.2.2"}
+    headers_c = {"Authorization": "Bearer sk-bbb", "Referer": "https://paratranz.cn/", "X-Forwarded-For": "3.3.3.3"}
     payload_non_stream = {"model": "qwen4-max", "messages": [{"role": "user", "content": "Hello, captain."}], "stream": False}
     payload_stream = {"model": "qwen4-max", "messages": [{"role": "user", "content": "Hello, captain."}], "stream": True}
 
     with patch.object(main_module, "forward", side_effect=fake_forward):
         r1 = asyncio.run(_req("POST", "/v1/chat/completions", headers=headers_a, json_body=payload_non_stream))
         r2 = asyncio.run(_req("POST", "/v1/chat/completions", headers=headers_b, json_body=payload_non_stream))
-        r3 = asyncio.run(_req("POST", "/v1/chat/completions", headers=headers_b, json_body=payload_stream))
+        r3 = asyncio.run(_req("POST", "/v1/chat/completions", headers=headers_c, json_body=payload_stream))
 
     assert call_count == 1
     assert r1.headers["x-cache"] == "MISS"
@@ -121,11 +131,73 @@ def test_cache_hit_across_keys_and_stream_modes(tmp_path, monkeypatch):
     assert "data: [DONE]" in r3.text
 
 
+def test_same_ip_repeat_within_window_forces_refresh_and_updates_cache(tmp_path, monkeypatch):
+    _setup_app(tmp_path, monkeypatch, cache_enabled=True)
+    call_count = 0
+
+    async def fake_forward(
+        upstream_body,
+        model,
+        reasoning_effort,
+        client_stream,
+        include_usage,
+        on_complete=None,
+        cache_status="MISS",
+        refresh_window_seconds=120,
+    ):
+        nonlocal call_count
+        call_count += 1
+        text = f"译文-{call_count}"
+        if on_complete:
+            on_complete(text, "thought", "stop", None, True, 200)
+        prefix = "[强制重译]" if cache_status == "REFRESH" else "[缓存未命中]"
+        return JSONResponse(
+            content={
+                "id": f"chatcmpl-{call_count}",
+                "object": "chat.completion",
+                "model": model.id,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": text, "reasoning_content": f"{prefix} thought"}, "finish_reason": "stop"}],
+            },
+            headers={"X-Cache": cache_status},
+        )
+
+    headers_same = {"Authorization": "Bearer sk-aaa", "Referer": "https://paratranz.cn/", "X-Forwarded-For": "10.0.0.1"}
+    headers_other = {"Authorization": "Bearer sk-bbb", "Referer": "https://paratranz.cn/", "X-Forwarded-For": "10.0.0.2"}
+    payload = {"model": "qwen4-max", "messages": [{"role": "user", "content": "Hello, captain."}], "stream": False}
+
+    with patch.object(main_module, "forward", side_effect=fake_forward):
+        r1 = asyncio.run(_req("POST", "/v1/chat/completions", headers=headers_same, json_body=payload))
+        r2 = asyncio.run(_req("POST", "/v1/chat/completions", headers=headers_same, json_body=payload))
+        r3 = asyncio.run(_req("POST", "/v1/chat/completions", headers=headers_other, json_body=payload))
+
+    assert call_count == 2
+    assert r1.headers["x-cache"] == "MISS"
+    assert "[缓存未命中]" in r1.json()["choices"][0]["message"]["reasoning_content"]
+    assert r1.json()["choices"][0]["message"]["content"] == "译文-1"
+
+    assert r2.headers["x-cache"] == "REFRESH"
+    assert "[强制重译]" in r2.json()["choices"][0]["message"]["reasoning_content"]
+    assert r2.json()["choices"][0]["message"]["content"] == "译文-2"
+
+    assert r3.headers["x-cache"] == "HIT"
+    assert "[缓存命中]" in r3.json()["choices"][0]["message"]["reasoning_content"]
+    assert r3.json()["choices"][0]["message"]["content"] == "译文-2"
+
+
 def test_cache_invalidates_when_glossary_or_reasoning_changes(tmp_path, monkeypatch):
     _setup_app(tmp_path, monkeypatch, cache_enabled=True)
     call_count = 0
 
-    async def fake_forward(upstream_body, model, reasoning_effort, client_stream, include_usage, on_complete=None):
+    async def fake_forward(
+        upstream_body,
+        model,
+        reasoning_effort,
+        client_stream,
+        include_usage,
+        on_complete=None,
+        cache_status="MISS",
+        refresh_window_seconds=120,
+    ):
         nonlocal call_count
         call_count += 1
         if on_complete:

@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -59,6 +60,8 @@ class ResponseCache:
         self._lock = threading.Lock()
         self._inflight: dict[str, tuple[asyncio.Lock, int]] = {}
         self._inflight_guard = threading.Lock()
+        self._last_returned: dict[tuple[str, str], float] = {}
+        self._recent_guard = threading.Lock()
         if self.config.enabled:
             self.init_db()
 
@@ -198,6 +201,32 @@ class ResponseCache:
                             (excess,),
                         )
                 conn.commit()
+
+    def _prune_recent_locked(self, now: float, window: int) -> None:
+        expired = [k for k, ts in self._last_returned.items() if now - ts > window]
+        for k in expired:
+            self._last_returned.pop(k, None)
+
+    def should_force_refresh(self, client_ip: str | None, cache_key: str) -> bool:
+        """Return True if the same client IP received a response for cache_key within the window."""
+        window = self.config.force_refresh_window_seconds
+        if not self.config.enabled or window <= 0 or not client_ip:
+            return False
+        now = time.monotonic()
+        with self._recent_guard:
+            self._prune_recent_locked(now, window)
+            last = self._last_returned.get((client_ip, cache_key))
+            return last is not None and (now - last) <= window
+
+    def record_response(self, client_ip: str | None, cache_key: str) -> None:
+        """Record when a response for (client_ip, cache_key) finished returning."""
+        window = self.config.force_refresh_window_seconds
+        if not self.config.enabled or window <= 0 or not client_ip:
+            return
+        now = time.monotonic()
+        with self._recent_guard:
+            self._prune_recent_locked(now, window)
+            self._last_returned[(client_ip, cache_key)] = now
 
     @asynccontextmanager
     async def singleflight(self, cache_key: str):
