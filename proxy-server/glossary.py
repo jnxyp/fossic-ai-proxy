@@ -17,6 +17,7 @@ class GlossaryTerm:
     chinese: str
     notes: str
     alternatives: list[str] = field(default_factory=list)
+    case_sensitive: bool = False
 
     def all_forms(self) -> list[str]:
         return [self.english] + self.alternatives
@@ -33,10 +34,12 @@ class Glossary:
         for term in self.terms:
             if term.english in seen:
                 continue
+            haystack = text if term.case_sensitive else text_lower
             for form in term.all_forms():
                 if not form:
                     continue
-                if re.search(r"\b" + re.escape(form.lower()) + r"\b", text_lower):
+                needle = form if term.case_sensitive else form.lower()
+                if re.search(r"\b" + re.escape(needle) + r"\b", haystack):
                     matched.append(term)
                     seen.add(term.english)
                     break
@@ -62,6 +65,7 @@ def _parse_json(path: Path) -> Glossary:
             continue
         terms.append(GlossaryTerm(
             english=english,
+            case_sensitive=t.get("caseSensitive", False),
             chinese=chinese,
             notes=(t.get("note") or "").strip(),
             alternatives=[v.strip() for v in (t.get("variants") or []) if v.strip()],

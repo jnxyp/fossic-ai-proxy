@@ -132,6 +132,29 @@ def test_loader_loads_on_first_use(tmp_path):
     assert matches[0].english == "flux"
 
 
+def test_loader_respects_case_sensitive_terms_and_variants(tmp_path):
+    path = tmp_path / "terms.json"
+    _write_json(path, [
+        {"term": "The Word", "translation": "圣言", "caseSensitive": True},
+        {"term": "Threat", "translation": "威胁", "caseSensitive": True, "variants": ["Threats"]},
+    ])
+    loader = GlossaryLoader(path)
+    assert [m.english for m in loader.find_matches("The Word, Threat.")] == ["The Word", "Threat"]
+    assert [m.english for m in loader.find_matches("Threats!")] == ["Threat"]
+    assert loader.find_matches("the word, threat, threats, THREATS") == []
+    assert loader.find_matches("The Words, Threatened, xThreats") == []
+
+
+@pytest.mark.parametrize("options", [{}, {"caseSensitive": False}])
+def test_loader_case_insensitive_by_default(tmp_path, options):
+    path = tmp_path / "terms.json"
+    _write_json(path, [{"term": "Flux", "translation": "幅能", "variants": ["Fluxes"], **options}])
+    loader = GlossaryLoader(path)
+    assert [m.english for m in loader.find_matches("FLUX!")] == ["Flux"]
+    assert [m.english for m in loader.find_matches("fluxes")] == ["Flux"]
+    assert loader.find_matches("influx, influxes") == []
+
+
 def test_loader_reloads_when_file_changes(tmp_path):
     path = tmp_path / "terms.json"
     _write_json(path, [{"term": "flux", "translation": "幅能", "note": ""}])
