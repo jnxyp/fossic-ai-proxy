@@ -79,7 +79,7 @@ def test_non_stream_forward_prepends_meta_and_calls_callback():
     assert out.headers["X-Cache"] == "MISS"
     body = json.loads(out.body)
     assert "qwen4-max" in body["choices"][0]["message"]["reasoning_content"]
-    assert body["choices"][0]["message"]["reasoning_content"].endswith("raw")
+    assert body["choices"][0]["message"]["reasoning_content"].endswith("\n\n---\n\nraw")
     assert captured == {"content": "你好", "rc": "raw", "finish": "stop", "usage": {"prompt_tokens": 5, "completion_tokens": 2}, "ok": True, "status": 200}
 
 
@@ -180,12 +180,13 @@ def test_non_stream_gemini_extracts_thought_into_reasoning_content():
     out = asyncio.run(run())
     body = json.loads(out.body)
     assert body["choices"][0]["message"]["content"] == "你好，舰长。"
-    assert "评估语气" in body["choices"][0]["message"]["reasoning_content"]
+    assert body["choices"][0]["message"]["reasoning_content"].endswith("\n\n---\n\n评估语气")
     assert captured["content"] == "你好，舰长。"
     assert captured["rc"] == "评估语气"
 
 
-def test_stream_thinking_heartbeat_emits_dots_without_polluting_cache():
+@pytest.mark.parametrize("native", ["", "原生摘要"])
+def test_stream_thinking_heartbeat_emits_dots_without_polluting_cache(native):
     model = make_model(mid="gpt-6.3-astra", upstream_model="gpt-6.3-astra-fast", thinking_heartbeat=True)
 
     class SlowStreamResponse:
@@ -193,6 +194,9 @@ def test_stream_thinking_heartbeat_emits_dots_without_polluting_cache():
 
         async def aiter_lines(self):
             await asyncio.sleep(1.25)
+            if native:
+                yield 'data: ' + json.dumps({"choices": [{"delta": {"reasoning_content": native}}]})
+                yield ""
             yield 'data: {"id":"hb1","object":"chat.completion.chunk","model":"gpt-6.3-astra-fast","choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":"stop"}]}'
             yield ""
             yield "data: [DONE]"
@@ -216,5 +220,9 @@ def test_stream_thinking_heartbeat_emits_dots_without_polluting_cache():
     assert '"reasoning_content": "."' in text
     assert '"content": "你好"' in text
     assert "data: [DONE]" in text
+    reasoning = "".join(
+        json.loads(chunk[6:])["choices"][0]["delta"].get("reasoning_content", "") for chunk in chunks[:-1]
+    )
+    assert reasoning.split("\n\n---\n\n")[1:] == [".\n\n" + (native or "(本模型不支持显示思考过程)")]
     # Heartbeat dots must NEVER be persisted into cached reasoning_content!
-    assert captured == {"content": "你好", "rc": "", "finish": "stop", "ok": True}
+    assert captured == {"content": "你好", "rc": native, "finish": "stop", "ok": True}

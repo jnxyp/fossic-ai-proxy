@@ -10,12 +10,14 @@ class OpenAIHTTPError(Exception):
         message: str,
         error_type: str = "invalid_request_error",
         code: str | None = None,
+        headers: dict[str, str] | None = None,
     ):
         super().__init__(message)
         self.status_code = status_code
         self.message = message
         self.error_type = error_type
         self.code = code
+        self.headers = headers or {}
 
 
 def error_response(

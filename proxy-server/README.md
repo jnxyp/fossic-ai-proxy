@@ -17,7 +17,7 @@
 完整示例见 [config.yaml.example](config.yaml.example)；模型、思考参数与缓存规则见 [MODELS.md](MODELS.md)。
 
 - **`upstreams`**：上游 `id`、`url`、`api_key`、`available_models`。
-- **`models`**：对外暴露的模型列表，含 `upstream_id`、`upstream_model`、`owned_by`、`system_prompt_file`、`system_prompt_position`、`glossary_file`、`glossary_mode`、`thinking_mode`、`allowed_reasoning_efforts`、`default_reasoning_effort`、`max_tokens_field`、`default_max_tokens`、`force_non_stream`、`extra_body`。
+- **`models`**：对外暴露的模型列表。`kind: draft_lookup` 使用只读译稿包与可选的回退模型，详见 [离线剧情译稿](MODELS.md#离线剧情译稿)。默认 `kind: upstream`，含 `upstream_id`、`upstream_model`、`owned_by`、`system_prompt_file`、`system_prompt_position`、`glossary_file`、`glossary_mode`、`thinking_mode`、`allowed_reasoning_efforts`、`default_reasoning_effort`、`max_tokens_field`、`default_max_tokens`、`force_non_stream`、`extra_body`。
 - **`api_keys`**：多把客户端 Key（`name` 与 `key` 均须唯一），仅用于鉴权与统计，不区分模型权限。
 - **`limits`**：全局 `max_user_messages`、`max_chars`、`cors_origins`、`allowed_referers`。
 - **`cache`**：`enabled`、`db_path`（默认 `data/cache.db`）、`ttl_seconds`（默认 `0`，永不过期）、`max_entries`（默认 `0`，不限条数，仅手动清理）。

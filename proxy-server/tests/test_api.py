@@ -91,6 +91,7 @@ def test_cache_hit_across_keys_and_stream_modes(tmp_path, monkeypatch):
         on_complete=None,
         cache_status="MISS",
         refresh_window_seconds=120,
+        notice="",
     ):
         nonlocal call_count
         call_count += 1
@@ -144,6 +145,7 @@ def test_same_ip_repeat_within_window_forces_refresh_and_updates_cache(tmp_path,
         on_complete=None,
         cache_status="MISS",
         refresh_window_seconds=120,
+        notice="",
     ):
         nonlocal call_count
         call_count += 1
@@ -197,6 +199,7 @@ def test_cache_invalidates_when_glossary_or_reasoning_changes(tmp_path, monkeypa
         on_complete=None,
         cache_status="MISS",
         refresh_window_seconds=120,
+        notice="",
     ):
         nonlocal call_count
         call_count += 1

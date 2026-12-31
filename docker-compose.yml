@@ -9,6 +9,7 @@ services:
       - ./proxy-server/config.yaml:/app/config.yaml:ro
       - ./proxy-server/prompts:/app/prompts:ro
       - ./proxy-server/glossary:/app/glossary:ro
+      - ./proxy-server/drafts:/app/drafts:ro
       - ./proxy-server/data:/app/data
     restart: unless-stopped
 

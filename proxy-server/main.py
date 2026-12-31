@@ -12,11 +12,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import db
 from cache import ResponseCache, compute_cache_key
-from config import ApiKeyConfig, AppConfig, load_config
+from config import ApiKeyConfig, AppConfig, ModelConfig, load_config
 from errors import OpenAIHTTPError, error_response
-from injector import inject
+from injector import inject, validate_messages
 from logger import get_logger, set_level
-from proxy import _usage_tokens, forward, serve_cached
+from lookup import DraftResult, parse_request
+from proxy import _usage_tokens, forward, serve_cached, serve_draft
 
 log = get_logger()
 
@@ -56,7 +57,7 @@ def _cors_headers(origin: str) -> dict[str, str]:
             "Access-Control-Allow-Origin": origin,
             "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
             "Access-Control-Allow-Headers": "Authorization, Content-Type, Cache-Control",
-            "Access-Control-Expose-Headers": "X-Cache",
+            "Access-Control-Expose-Headers": "X-Cache, X-Draft-Source, X-Draft-Release",
             "Vary": "Origin",
         }
     return {}
@@ -92,7 +93,7 @@ async def openai_http_error(request: Request, exc: OpenAIHTTPError):
         message=exc.message,
         error_type=exc.error_type,
         code=exc.code,
-        headers=_cors_headers(request.headers.get("origin", "")),
+        headers={**exc.headers, **_cors_headers(request.headers.get("origin", ""))},
     )
 
 
@@ -174,6 +175,29 @@ async def list_models(
     )
 
 
+def _draft_error(result: DraftResult) -> OpenAIHTTPError:
+    headers = {"X-Cache": "DISABLED", "X-Draft-Source": result.source}
+    if result.release_id:
+        headers["X-Draft-Release"] = result.release_id
+    if result.source == "UNAVAILABLE":
+        return OpenAIHTTPError(503, "离线译稿暂不可用。", "server_error", "draft_unavailable", headers)
+    if result.source == "STALE":
+        return OpenAIHTTPError(409, "词条原文已更新，离线稿已过期，请切换真实模型。",
+                               code="draft_source_mismatch", headers=headers)
+    return OpenAIHTTPError(404, "该词条暂无离线译稿，请切换真实模型。", code="draft_not_found", headers=headers)
+
+
+def _fallback_notice(model: ModelConfig, result: DraftResult) -> str:
+    if model.fallback_model:
+        if result.source == "OUTSIDE":
+            return "超出离线剧情译稿范围，"
+        if result.source == "MISS" and model.fallback_on_miss:
+            return "离线剧情译稿未收录，"
+        if result.source == "STALE" and model.fallback_on_stale:
+            return "离线剧情译稿原文已变更，"
+    raise _draft_error(result)
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(
     request: Request,
@@ -217,31 +241,22 @@ async def chat_completions(
             code="model_not_found",
         )
 
-    upstream_body, effective_effort = inject(body, model, limits)
+    t0 = time.monotonic()
+    effective_effort = None
+    draft_result = None
+    notice = ""
     client_stream = bool(body.get("stream", False))
     stream_options = body.get("stream_options")
     include_usage = bool(
         isinstance(stream_options, dict) and stream_options.get("include_usage")
     )
 
+    messages = body.get("messages")
     input_chars = sum(
         len(m.get("content", ""))
-        for m in body.get("messages", [])
+        for m in (messages if isinstance(messages, list) else [])
         if isinstance(m, dict) and isinstance(m.get("content"), str)
     )
-    cache_control = request.headers.get("cache-control", "").lower()
-    bypass_cache_read = "no-cache" in cache_control
-    client_ip = _get_client_ip(request)
-
-    cache_key = compute_cache_key(upstream_body)
-    origin = request.headers.get("origin", "")
-    cors = _cors_headers(origin)
-    t0 = time.monotonic()
-
-    def attach_cors(resp: Response) -> Response:
-        for k, v in cors.items():
-            resp.headers[k] = v
-        return resp
 
     def log_usage(
         cache_hit: bool,
@@ -250,24 +265,58 @@ async def chat_completions(
         usage: dict | None,
     ) -> None:
         elapsed_ms = int((time.monotonic() - t0) * 1000)
-        pt, ct = _usage_tokens(usage)
-        asyncio.create_task(
-            asyncio.to_thread(
-                db.log_request,
-                api_key.name,
-                api_key.key,
-                model.id,
-                client_stream,
-                input_chars,
-                output_chars,
-                elapsed_ms,
-                status_code,
-                cache_hit,
-                effective_effort,
-                pt,
-                ct,
-            )
+        pt, ct = (0, 0) if model.kind == "draft_lookup" else _usage_tokens(usage)
+        # Submit immediately; a detached coroutine may be cancelled before its first turn.
+        asyncio.get_running_loop().run_in_executor(
+            None, db.log_request, api_key.name, api_key.key, model.id, client_stream,
+            input_chars, output_chars, elapsed_ms, status_code, cache_hit,
+            effective_effort, pt, ct, draft_result,
         )
+
+    headers = _cors_headers(request.headers.get("origin", ""))
+    try:
+        if model.kind == "draft_lookup":
+            draft_result = "INVALID"
+            headers["X-Cache"] = "DISABLED"
+            messages = validate_messages(body, limits, single_user=True)
+            file, key, original = parse_request(messages)
+            result = await asyncio.to_thread(model.draft_loader.lookup, file, key, original)
+            if result.source == "OUTSIDE" and not model.fallback_model:
+                result = DraftResult("MISS")
+            draft_result = result.source
+            if result.draft is not None:
+                log_usage(False, len(result.draft.translation), 200, None)
+                response = serve_draft(model.id, result.draft, result.release_id, client_stream, include_usage)
+                response.headers.update(headers)
+                return response
+            notice = _fallback_notice(model, result)
+            model = app_config.models[model.fallback_model]
+            draft_result = "FALLBACK"
+            headers.pop("X-Cache")
+            headers["X-Draft-Source"] = draft_result
+
+        upstream_body, effective_effort = inject(body, model, limits)
+        response = await _serve_upstream(
+            request, api_key, model, upstream_body, effective_effort, client_stream,
+            include_usage, input_chars, log_usage, notice,
+        )
+    except OpenAIHTTPError as exc:
+        exc.headers.update(headers)
+        log_usage(False, 0, exc.status_code, None)
+        raise
+    response.headers.update(headers)
+    return response
+
+
+async def _serve_upstream(
+    request: Request, api_key: ApiKeyConfig, model: ModelConfig, upstream_body: dict,
+    effective_effort: str | None, client_stream: bool, include_usage: bool, input_chars: int,
+    log_usage, notice: str,
+) -> Response:
+    cache_control = request.headers.get("cache-control", "").lower()
+    bypass_cache_read = "no-cache" in cache_control
+    client_ip = _get_client_ip(request)
+    cache_key = compute_cache_key(upstream_body)
 
     if response_cache is not None and response_cache.config.enabled:
         force_refresh = response_cache.should_force_refresh(client_ip, cache_key)
@@ -282,7 +331,7 @@ async def chat_completions(
                     f"stream={client_stream} key={cache_key[:12]}"
                 )
                 log_usage(True, len(cached.content), 200, cached.usage)
-                return attach_cors(serve_cached(cached, client_stream, include_usage))
+                return serve_cached(cached, client_stream, include_usage, model=model, notice=notice)
 
         # Singleflight prevents duplicate concurrent upstream calls for the same key.
         sf_cm = response_cache.singleflight(cache_key)
@@ -298,7 +347,7 @@ async def chat_completions(
                         f"stream={client_stream} key={cache_key[:12]}"
                     )
                     log_usage(True, len(cached.content), 200, cached.usage)
-                    return attach_cors(serve_cached(cached, client_stream, include_usage))
+                    return serve_cached(cached, client_stream, include_usage, model=model, notice=notice)
 
             if force_refresh:
                 cache_status = "REFRESH"
@@ -344,6 +393,7 @@ async def chat_completions(
                 on_complete=on_complete,
                 cache_status=cache_status,
                 refresh_window_seconds=refresh_window,
+                notice=notice,
             )
             if isinstance(resp, StreamingResponse):
                 release_in_stream = True
@@ -361,7 +411,7 @@ async def chat_completions(
                     media_type="text/event-stream",
                     headers=dict(resp.headers),
                 )
-            return attach_cors(resp)
+            return resp
         finally:
             if not release_in_stream:
                 await sf_cm.__aexit__(None, None, None)
@@ -390,5 +440,6 @@ async def chat_completions(
         include_usage=include_usage,
         on_complete=on_complete_nocache,
         cache_status="DISABLED",
+        notice=notice,
     )
-    return attach_cors(resp)
+    return resp

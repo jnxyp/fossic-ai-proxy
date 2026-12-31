@@ -8,6 +8,7 @@ import yaml
 
 from glossary import GlossaryLoader, make_glossary_loader
 from logger import get_logger
+from lookup import DraftLoader, valid_file
 from thinking import THINKING_MODE_ALLOWED_EFFORTS
 
 log = get_logger()
@@ -52,9 +53,9 @@ class CacheConfig:
 @dataclass
 class ModelConfig:
     id: str
-    upstream_id: str
-    upstream_model: str
-    owned_by: str
+    upstream_id: str = ""
+    upstream_model: str = ""
+    owned_by: str = "fossic"
     system_prompt: str = ""
     system_prompt_position: Literal["system", "user_prefix"] = "system"
     glossary: Optional[GlossaryLoader] = None
@@ -68,7 +69,20 @@ class ModelConfig:
     include_thoughts: bool = False
     thinking_heartbeat: bool = False
     extra_body: dict = field(default_factory=dict)
-    upstream: UpstreamConfig = field(init=False)
+    upstream: UpstreamConfig = field(init=False, repr=False)
+    kind: Literal["upstream", "draft_lookup"] = "upstream"
+    draft_file: Path | None = None
+    project_id: int | None = None
+    game_version: str | None = None
+    allowed_files: tuple[str, ...] = ()
+    fallback_model: str | None = None
+    fallback_on_miss: bool = False
+    fallback_on_stale: bool = False
+    draft_loader: DraftLoader | None = field(init=False, default=None, repr=False)
+
+    @property
+    def needs_thinking_notice(self) -> bool:
+        return self.thinking_mode in ("none", "openai_effort") or self.thinking_heartbeat
 
 
 @dataclass
@@ -102,6 +116,36 @@ def _load_prompt(entry: dict, name: str, base_dir: Path) -> str:
     return entry.get("system_prompt", "")
 
 
+def _load_draft_model(entry: dict, base_dir: Path) -> ModelConfig:
+    mid = entry["id"]
+    for key in ("draft_file", "game_version"):
+        if not isinstance(entry.get(key), str) or not entry[key].strip():
+            raise ValueError(f"Model '{mid}' requires a non-empty {key}")
+    project = entry.get("project_id")
+    if type(project) is not int or project <= 0:
+        raise ValueError(f"Model '{mid}' requires a positive integer project_id")
+    files = entry.get("allowed_files")
+    if not isinstance(files, list) or not files or not all(map(valid_file, files)) or len(set(files)) != len(files):
+        raise ValueError(f"Model '{mid}' requires unique relative paths in allowed_files")
+    fallback = entry.get("fallback_model")
+    if fallback is not None and (not isinstance(fallback, str) or not fallback.strip()):
+        raise ValueError(f"Model '{mid}' has invalid fallback_model")
+    for key in ("fallback_on_miss", "fallback_on_stale"):
+        flag = entry.get(key, False)
+        if not isinstance(flag, bool) or (flag and not fallback):
+            raise ValueError(f"Model '{mid}' requires boolean {key} and a fallback_model when enabled")
+    path = base_dir / entry["draft_file"]
+    model = ModelConfig(
+        id=mid, kind="draft_lookup", owned_by=entry.get("owned_by") or "fossic",
+        draft_file=path, project_id=project, game_version=entry["game_version"],
+        allowed_files=tuple(files), fallback_model=fallback,
+        fallback_on_miss=entry.get("fallback_on_miss", False),
+        fallback_on_stale=entry.get("fallback_on_stale", False),
+    )
+    model.draft_loader = DraftLoader(path, project, entry["game_version"], model.allowed_files)
+    return model
+
+
 def load_config(path: str = "config.yaml") -> AppConfig:
     cfg_path = Path(path)
     raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
@@ -125,6 +169,12 @@ def load_config(path: str = "config.yaml") -> AppConfig:
         if mid in models:
             raise ValueError(f"Duplicate model id '{mid}'")
 
+        kind = m.get("kind", "upstream")
+        if kind == "draft_lookup":
+            models[mid] = _load_draft_model(m, base_dir)
+            continue
+        if kind != "upstream":
+            raise ValueError(f"Model '{mid}' has invalid kind '{kind}'")
         upstream_id = m["upstream_id"]
         if upstream_id not in upstreams:
             raise ValueError(f"Model '{mid}' references unknown upstream_id '{upstream_id}'")
@@ -191,6 +241,14 @@ def load_config(path: str = "config.yaml") -> AppConfig:
         )
         model.upstream = upstreams[upstream_id]
         models[mid] = model
+
+    for model in models.values():
+        if model.fallback_model:
+            target = models.get(model.fallback_model)
+            if target is None or target.kind != "upstream":
+                raise ValueError(
+                    f"Model '{model.id}' fallback_model '{model.fallback_model}' must reference an upstream model"
+                )
 
     if not models:
         raise ValueError("Configuration must define at least one model")

@@ -16,3 +16,4 @@ data/*.db-wal
 data/*.db-shm
 data/*.db-journal
 glossary/*.json
+drafts/
