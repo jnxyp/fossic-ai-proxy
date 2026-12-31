@@ -14,6 +14,7 @@ _MIGRATION_COLUMNS = (
     ("reasoning_effort", "TEXT"),
     ("prompt_tokens", "INTEGER"),
     ("completion_tokens", "INTEGER"),
+    ("draft_result", "TEXT"),
 )
 
 
@@ -37,7 +38,8 @@ def init_db() -> None:
                     cache_hit         INTEGER NOT NULL DEFAULT 0,
                     reasoning_effort  TEXT,
                     prompt_tokens     INTEGER,
-                    completion_tokens INTEGER
+                    completion_tokens INTEGER,
+                    draft_result      TEXT
                 )
             """)
             existing = {
@@ -62,6 +64,7 @@ def log_request(
     reasoning_effort: str | None = None,
     prompt_tokens: int | None = None,
     completion_tokens: int | None = None,
+    draft_result: str | None = None,
 ) -> None:
     key_hint = "..." + key[-8:] if len(key) >= 8 else "..." + key
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -71,8 +74,8 @@ def log_request(
                 """INSERT INTO requests
                    (ts, tenant, key_hint, model, stream, input_chars, output_chars,
                     elapsed_ms, status, key_name, cache_hit, reasoning_effort,
-                    prompt_tokens, completion_tokens)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    prompt_tokens, completion_tokens, draft_result)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     ts,
                     key_name,
@@ -88,6 +91,7 @@ def log_request(
                     reasoning_effort,
                     prompt_tokens,
                     completion_tokens,
+                    draft_result,
                 ),
             )
             conn.commit()

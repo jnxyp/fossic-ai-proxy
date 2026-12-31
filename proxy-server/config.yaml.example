@@ -45,6 +45,18 @@ upstreams:
       - kimi-k3.1-pro
 
 models:
+  - id: starsector-story-draft
+    kind: draft_lookup
+    draft_file: drafts/starsector-story-draft.json
+    project_id: 3489
+    game_version: 0.98.5a-RC10
+    allowed_files:
+      - data/campaign/rules.json
+      - data/campaign/rules/askoniaCrisis2.json
+    fallback_model: gemini-4-neon
+    fallback_on_miss: false
+    fallback_on_stale: false
+
   - id: qwen4-max
     upstream_id: aliyun-sig
     upstream_model: qwen4-max

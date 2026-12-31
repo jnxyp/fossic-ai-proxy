@@ -47,6 +47,7 @@ def test_init_migrates_legacy_schema(tmp_path, monkeypatch):
     )
 
     with sqlite3.connect(db_file) as conn:
+        assert conn.execute("SELECT draft_result FROM requests").fetchall() == [(None,), (None,)]
         rows = conn.execute(
             "SELECT tenant, key_name, key_hint, model, cache_hit, reasoning_effort, prompt_tokens, completion_tokens FROM requests ORDER BY id"
         ).fetchall()

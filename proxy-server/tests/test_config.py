@@ -100,6 +100,7 @@ def test_negative_cache_settings_rejected(tmp_path):
 def test_example_config_is_valid():
     cfg = config_module.load_config("config.yaml.example")
     assert set(cfg.models.keys()) == {
+        "starsector-story-draft",
         "qwen4-max",
         "qwen-mt-plus",
         "glm-5.4",
@@ -115,6 +116,7 @@ def test_example_config_is_valid():
     assert cfg.cache.max_entries == 0
     assert cfg.cache.force_refresh_window_seconds == 120
     expected_defaults = {
+        "starsector-story-draft": None,
         "qwen-mt-plus": None,
         "gemini-4-carbon": "low",
         "gemini-4-neon": "medium",

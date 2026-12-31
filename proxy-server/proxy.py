@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from cache import CacheEntry
 from config import ModelConfig
 from errors import OpenAIHTTPError
+from lookup import Draft
 
 TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=5.0)
 
@@ -119,41 +120,36 @@ class ThoughtTagSplitter:
         return "", leftover
 
 
+_DIVIDER = "\n\n---\n\n"
+_NO_THOUGHTS = "(本模型不支持显示思考过程)"
+
+
 def format_miss_meta(
     model: ModelConfig,
     reasoning_effort: str | None,
     cache_status: str = "MISS",
     refresh_window_seconds: int = 120,
+    notice: str = "",
 ) -> str:
-    effort_text = f"，思考档位 {reasoning_effort}" if reasoning_effort else ""
+    effort = f"，思考档位 {reasoning_effort}" if reasoning_effort else ""
+    details = f"（上游 {model.upstream.id}，实际模型 {model.upstream_model}{effort}）"
     if cache_status == "REFRESH":
         return (
-            f"[强制重译] 检测到同来源 IP 在 {refresh_window_seconds} 秒内重复请求相同内容，"
-            f"已跳过缓存重新调用模型「{model.id}」"
-            f"（上游 {model.upstream.id}，实际模型 {model.upstream_model}{effort_text}）并更新缓存。\n\n"
+            f"[强制重译] {notice}检测到同来源 IP 在 {refresh_window_seconds} 秒内重复请求相同内容，"
+            f"已跳过缓存重新调用模型「{model.id}」{details}并更新缓存。{_DIVIDER}"
         )
+    message = f"本次请求由模型「{model.id}」处理{details}"
     if cache_status == "BYPASS":
-        return (
-            f"[跳过缓存] 请求头包含 Cache-Control: no-cache，"
-            f"本次请求由模型「{model.id}」处理"
-            f"（上游 {model.upstream.id}，实际模型 {model.upstream_model}{effort_text}）并更新缓存。\n\n"
-        )
-    if cache_status == "DISABLED":
-        return (
-            f"[缓存未启用] 本次请求由模型「{model.id}」处理"
-            f"（上游 {model.upstream.id}，实际模型 {model.upstream_model}{effort_text}）。\n\n"
-        )
-    return (
-        f"[缓存未命中] 本次请求由模型「{model.id}」处理"
-        f"（上游 {model.upstream.id}，实际模型 {model.upstream_model}{effort_text}）。\n\n"
-    )
+        return f"[跳过缓存] {notice}请求头包含 Cache-Control: no-cache，{message}并更新缓存。{_DIVIDER}"
+    label = "缓存未启用" if cache_status == "DISABLED" else "缓存未命中"
+    return f"[{label}] {notice}{message}。{_DIVIDER}"
 
 
-def format_hit_meta(entry: CacheEntry) -> str:
+def format_hit_meta(entry: CacheEntry, notice: str = "") -> str:
     effort_text = f"，思考档位 {entry.reasoning_effort}" if entry.reasoning_effort else ""
     return (
-        f"[缓存命中] 直接返回缓存结果"
-        f"（模型「{entry.model_id}」{effort_text}，首次生成于 {entry.created_at} UTC，未调用上游）。\n\n"
+        f"[缓存命中] {notice}直接返回缓存结果"
+        f"（模型「{entry.model_id}」{effort_text}，首次生成于 {entry.created_at} UTC，未调用上游）。{_DIVIDER}"
     )
 
 
@@ -277,38 +273,43 @@ def _build_synthetic_sse_stream(
     return gen()
 
 
+def _serve_synthetic(
+    stream: bool, include_usage: bool, headers: dict[str, str], **completion,
+) -> JSONResponse | StreamingResponse:
+    if stream:
+        return StreamingResponse(
+            _build_synthetic_sse_stream(**completion, include_usage=include_usage),
+            media_type="text/event-stream",
+            headers=headers,
+        )
+    return JSONResponse(content=_build_completion_json(**completion), headers=headers)
+
+
+def serve_draft(
+    model_id: str, draft: Draft, release_id: str, stream: bool, include_usage: bool,
+) -> JSONResponse | StreamingResponse:
+    return _serve_synthetic(
+        stream, include_usage,
+        {"X-Cache": "DISABLED", "X-Draft-Source": "HIT", "X-Draft-Release": release_id},
+        model_id=model_id, content=draft.translation, reasoning_content=draft.review,
+        finish_reason="stop", usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        meta_prefix=f"[译稿命中] 直接返回离线剧情译稿（模型「{model_id}」，批次 {release_id}，未调用上游）。{_DIVIDER}",
+    )
+
+
 def serve_cached(
     entry: CacheEntry,
     stream: bool,
     include_usage: bool = False,
+    *,
+    model: ModelConfig,
+    notice: str = "",
 ) -> JSONResponse | StreamingResponse:
-    meta = format_hit_meta(entry)
-    headers = {"X-Cache": "HIT"}
-    if stream:
-        return StreamingResponse(
-            _build_synthetic_sse_stream(
-                model_id=entry.model_id,
-                content=entry.content,
-                reasoning_content=entry.reasoning_content,
-                finish_reason=entry.finish_reason,
-                usage=entry.usage,
-                meta_prefix=meta,
-                include_usage=include_usage,
-            ),
-            media_type="text/event-stream",
-            headers=headers,
-        )
-    return JSONResponse(
-        content=_build_completion_json(
-            model_id=entry.model_id,
-            content=entry.content,
-            reasoning_content=entry.reasoning_content,
-            finish_reason=entry.finish_reason,
-            usage=entry.usage,
-            meta_prefix=meta,
-        ),
-        status_code=200,
-        headers=headers,
+    return _serve_synthetic(
+        stream, include_usage, {"X-Cache": "HIT"},
+        model_id=entry.model_id, content=entry.content,
+        reasoning_content=entry.reasoning_content or (_NO_THOUGHTS if model.needs_thinking_notice else ""),
+        finish_reason=entry.finish_reason, usage=entry.usage, meta_prefix=format_hit_meta(entry, notice),
     )
 
 
@@ -332,6 +333,7 @@ async def forward(
     on_complete: Callable[[str, str, str | None, dict | None, bool, int], None] | None = None,
     cache_status: str = "MISS",
     refresh_window_seconds: int = 120,
+    notice: str = "",
 ) -> JSONResponse | StreamingResponse:
     """
     Forward normalized OpenAI request to upstream.
@@ -342,7 +344,7 @@ async def forward(
         "Authorization": f"Bearer {model.upstream.api_key}",
         "Content-Type": "application/json",
     }
-    meta = format_miss_meta(model, reasoning_effort, cache_status, refresh_window_seconds)
+    meta = format_miss_meta(model, reasoning_effort, cache_status, refresh_window_seconds, notice)
     resp_headers = {"X-Cache": cache_status}
     use_non_stream = (not client_stream) or model.force_non_stream
 
@@ -381,6 +383,8 @@ async def forward(
         if on_complete is not None:
             on_complete(content, reasoning_content, finish_reason, usage, True, 200)
 
+        if not reasoning_content and model.needs_thinking_notice:
+            reasoning_content = _NO_THOUGHTS
         if client_stream:
             return StreamingResponse(
                 _build_synthetic_sse_stream(
@@ -409,6 +413,25 @@ async def forward(
     body_to_send["stream"] = True
 
     def _make_event_processor(state: dict, splitter: ThoughtTagSplitter | None):
+        def display_reasoning(text: str) -> str:
+            if state.pop("heartbeat", False):
+                return "\n\n" + text
+            return text
+
+        def final_notice() -> list[bytes]:
+            if (not model.needs_thinking_notice or state["reasoning_parts"] or state["saw_error"]
+                    or state.get("sent_notice")):
+                return []
+            state["sent_notice"] = True
+            return [_sse_bytes({
+                "id": state["rid"] or "chatcmpl-proxy",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": model.id,
+                "choices": [{"index": 0, "delta": {"reasoning_content": display_reasoning(_NO_THOUGHTS)},
+                             "finish_reason": None}],
+            })]
+
         def process_event(lines: list[str]) -> list[bytes]:
             raw = "\n".join(lines).strip()
             if not raw:
@@ -426,7 +449,7 @@ async def forward(
                             "object": "chat.completion.chunk",
                             "created": int(time.time()),
                             "model": model.id,
-                            "choices": [{"index": 0, "delta": {"reasoning_content": rem_r}, "finish_reason": None}],
+                            "choices": [{"index": 0, "delta": {"reasoning_content": display_reasoning(rem_r)}, "finish_reason": None}],
                         }))
                     if rem_c:
                         state["content_parts"].append(rem_c)
@@ -438,6 +461,7 @@ async def forward(
                             "model": model.id,
                             "choices": [{"index": 0, "delta": {"content": rem_c}, "finish_reason": None}],
                         }))
+                out.extend(final_notice())
                 out.append(b"data: [DONE]\n\n")
                 return out
             try:
@@ -471,25 +495,26 @@ async def forward(
                 raw_content = delta.get("content")
                 if splitter is not None and isinstance(raw_content, str) and raw_content:
                     thought_delta, content_delta = splitter.feed(raw_content)
-                    new_delta = {k: v for k, v in delta.items() if k not in ("content", "reasoning_content")}
+                    new_delta = {k: v for k, v in delta.items() if k != "content"}
                     if thought_delta:
                         state["reasoning_parts"].append(thought_delta)
                         state["received_any"] = True
-                        new_delta["reasoning_content"] = thought_delta
+                        new_delta["reasoning_content"] = (delta.get("reasoning_content") or "") + thought_delta
                     if content_delta:
                         state["content_parts"].append(content_delta)
                         state["received_any"] = True
                         new_delta["content"] = content_delta
-                    if thought_delta or content_delta or choice0.get("finish_reason") or "role" in new_delta:
-                        if not thought_delta and not content_delta and "role" not in new_delta and not choice0.get("finish_reason"):
-                            return []
-                        choice0["delta"] = new_delta
-                        return [_sse_bytes(parsed)]
-                    return []
+                    if not new_delta and not choice0.get("finish_reason"):
+                        return []
+                    delta = choice0["delta"] = new_delta
                 elif isinstance(raw_content, str) and raw_content:
                     state["content_parts"].append(raw_content)
                     state["received_any"] = True
 
+                if delta.get("reasoning_content"):
+                    delta["reasoning_content"] = display_reasoning(delta["reasoning_content"])
+                if choice0.get("finish_reason"):
+                    return final_notice() + [_sse_bytes(parsed)]
             return [_sse_bytes(parsed)]
 
         return process_event
@@ -543,6 +568,7 @@ async def forward(
                             kind, payload = await asyncio.wait_for(queue.get(), timeout=1.0)
                         except asyncio.TimeoutError:
                             if not state["received_any"]:
+                                state["heartbeat"] = True
                                 yield _sse_bytes({
                                     "id": "proxy-heartbeat",
                                     "object": "chat.completion.chunk",
