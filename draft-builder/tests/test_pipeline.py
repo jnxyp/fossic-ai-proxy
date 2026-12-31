@@ -1,0 +1,496 @@
+"""Small synthetic fixtures; no external checkout, network, Java or credentials required."""
+
+import io
+import json
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+import executor
+import publish
+import verify
+from common import FILES, ROOT, VERSION, field_key, project, read, rows, save, splice
+from executor import collect, validate
+from prepare import Glossary, clean, plan, schedule
+from verify import highlights
+
+
+@dataclass
+class Entry:
+    original: str
+    translation: str
+    stage: int
+
+
+def slot(key, src, raw=None):
+    raw = raw or src
+    start = raw.encode().index(src.encode())
+    return {"id": key, "original": src, "start": start, "end": start + len(src.encode()), "tokens": "[]"}
+
+
+def result(k, text, note=""):
+    return {"translations": [{"id": k, "translation": text, "note": note}]}
+
+
+@pytest.fixture
+def scene(tmp_path):
+    b = SimpleNamespace(
+        contexts={},
+        slots={},
+        rules={},
+        fields=defaultdict(list),
+        entries={},
+        files={},
+        marks={},
+        assignments={},
+        units={},
+        archive=None,
+        steps={"m": [[1], [2], [3]], "n": [[4]]},
+        incoming={
+            "c": {"b": [("b", "c", "route", "pick")], "d": [("d", "c", "stage", "alt")]},
+            "b": {"a": [("a", "b", "handoff", "start")]},
+        },
+        review=Mock(),
+    )
+    for i, rid in enumerate("abcde", 1):
+        file = FILES[int(rid in "bc")]
+        rule = {
+            "id": rid,
+            "source_path": file[:-5] + ".csv",
+            "trigger": "event",
+            "text": "Threat " + rid,
+            "script": "",
+            "options": "",
+        }
+        b.rules[rid] = rule
+        mission = "m" if rid in "abc" else "n" if rid == "d" else "unused"
+        c = {
+            "scene_id": rid,
+            "chapter": i,
+            "name": "剧情" + rid,
+            "tasks": [{"mission": mission}],
+            "subjects": [],
+            "prerequisites": [],
+            "slots": [],
+        }
+        b.contexts[rid] = c
+        for col in ("text", "options") if rid == "a" else ("text",):
+            if col == "options":
+                rule[col] = "go:Go"
+            k = rid + "." + col
+            entry = field_key(rule, col)
+            s = slot(k, rule[col].split(":")[-1], rule[col])
+            s.update(
+                rule_id=rid,
+                scene_id=rid,
+                role=col,
+                field=col,
+                packet=rid + ".csv",
+                unit=rid + ".csv",
+                command="",
+            )
+            c["slots"].append(s)
+            b.slots[k] = s
+            b.fields[entry].append(s)
+            b.entries[entry] = Entry(rule[col], "旧译" + rid, 0 if rid == "b" or col == "options" else 1)
+            b.files[entry] = file
+        b.units[rid + ".csv"] = c["slots"]
+    b.review.prepare.side_effect = lambda z, n, slots: {
+        "scope": [{"voices": []}],
+        "slots": [{"id": s["id"], "role": s["role"], "tokens": []} for s in slots],
+        "script": "`scene:abc123`\n" + "".join(s["original"] for s in slots),
+    }
+    b.review.check.return_value = {"errors": [], "review": [], "unresolved_highlights": []}
+    b.coverage = lambda: {
+        k: {"file": b.files[k], "stage": v.stage, "status": "queued"} for k, v in b.entries.items()
+    }
+    glossary = tmp_path / "terms.json"
+    save(glossary, {"terms": [{"term": "Threat", "translation": "威胁", "caseSensitive": True}]})
+    options = {"missions": ["m", "n"], "blind": ["m"], "units": [], "hops": 2, "glossary": str(glossary)}
+    return b, options
+
+
+def test_unit_priority_selection_blind_and_routes(scene, tmp_path):
+    batch, options = scene
+    batch.units = dict(reversed(batch.units.items()))
+    assert [n for n, _ in schedule(batch, ["m", "n"], [])] == ["a.csv", "b.csv", "c.csv", "d.csv"]
+    m = plan(batch, options, tmp_path, write=True)
+    a, b, c, d = m["jobs"].values()
+    assert [s["id"] for s in a["slots"]] == ["a.text", "a.options"]
+    assert len(b["depends"]) == len(c["depends"]) == 1 and not d["depends"]
+    text = (tmp_path / c["input"]).read_text(encoding="utf8")
+    assert "若从路线 A 进入" in text and "若从路线 B 进入" in text and "Threat a" in text
+    assert "旧译a" not in text and "旧译b" not in text and "旧译c" not in text and "旧译d" in text
+    assert "scene:" not in text and "Threat：威胁" in text
+    options.update(blind=[], hops=1, units=["c.csv"])
+    m = plan(batch, options, tmp_path, write=True)
+    assert len(m["jobs"]) == 1
+    text = (tmp_path / c["input"]).read_text(encoding="utf8")
+    assert "旧译b" in text and "草稿" in text and "Threat a" not in text
+
+
+def test_clean_long_and_sensitive_terms():
+    original = "x" * 11000 + r'\n"hi"'
+    assert original in clean(f"[阅读顺序](path)\n`term:aa` `memory:bb`\n~~~text\n{original}\n~~~\n")
+    assert clean("`term:aa` `memory:bb`") == ""
+    terms = Glossary(
+        [
+            {"term": "The Word", "translation": "圣言", "caseSensitive": True},
+            {"term": "Threat", "translation": "威胁", "caseSensitive": True},
+            {"term": "ship", "variants": ["ships"], "translation": "船"},
+        ]
+    )
+    assert not terms.match("the Word threat Threats starships")
+    assert len(terms.match("The Word Threat SHIPS")) == 3
+    with pytest.raises(ValueError):
+        Glossary([{"term": "A", "translation": "甲"}, {"term": "a", "translation": "乙"}])
+
+
+def test_byte_splice_csv_projection(tmp_path):
+    path = tmp_path / "rules.csv"
+    path.write_bytes('id,text\r\n" id ","é：One\r\nOR\r\nTwo’s ""hi""\\n"\r\n'.encode())
+    rule = next(rows(path))
+    rule["source_path"] = "rules.csv"
+    raw = rule["text"]
+    assert field_key(rule, "text") == "rules.csv# id $text"
+    slots = [slot("1", "One", raw), slot("2", "Two", raw)]
+    assert project(splice(raw, slots, {"1": "一二三", "2": "二"})) == 'é：一二三\nOR\n二\'s "hi"^n'
+    assert project("“Hi”") == '"Hi"'
+    for invalid in [
+        dict(slots[0], start=1),
+        dict(slots[1], end=1000),
+        dict(slots[1], original="TWO"),
+        slots[0],
+    ]:
+        with pytest.raises(ValueError):
+            splice(raw, [slots[0], invalid], None)
+
+
+@pytest.mark.parametrize("command", ["AddText", "AddTextSmall", "SetTooltip"])
+def test_script_splice(command):
+    raw = f'{command} "Hello"\r\nFireAll Next'
+    assert splice(raw, [slot("a", "Hello", raw)], {"a": "您好"}) == raw.replace("Hello", "您好")
+
+
+def test_resume_rolling_and_invalidation(scene, tmp_path):
+    batch, options = scene
+    m = plan(batch, options, tmp_path, write=True)
+    _, pending, ready = collect(tmp_path, m, issue=True)
+    a, d = ready
+    assert len(pending) == 4 and a["unit"] == "a.csv" and d["unit"] == "d.csv"
+    path = Path(a["output"])
+    out = result("a.text", "上游新稿")
+    save(path, out)
+    with pytest.raises(ValueError, match="漏译"):
+        collect(tmp_path, m, target=a["id"])
+    assert read(Path(a["checkpoint"]))["status"] == "failed"
+    out["translations"] += result("a.options", "去")["translations"]
+    save(path, out)
+    collect(tmp_path, m, target=a["id"])
+    done, _, ready = collect(tmp_path, m, issue=True)
+    b = ready[0]
+    assert len(done) == 1 and "上游新稿" in Path(b["task"]).read_text(encoding="utf8")
+    save(Path(b["output"]), result("b.text", "乙"))
+    collect(tmp_path, m, target=b["id"])
+    assert len(collect(tmp_path, m, issue=True)[0]) == 2
+    out["translations"][0]["translation"] = "改译"
+    save(path, out)
+    assert not collect(tmp_path, m)[0]
+    collect(tmp_path, m, target=a["id"])
+    done, _, ready = collect(tmp_path, m, issue=True)
+    assert len(done) == 1 and ready[0]["output"] != b["output"] and Path(b["checkpoint"]).exists()
+    assert ready[-1] == d
+
+
+@pytest.mark.parametrize(
+    "text", ["", "$Ship", "$ship $ship", "$ship $other", "“$ship”", '"$ship', "\n$ship"]
+)
+def test_reject_malformed_translation(text):
+    s = dict(slot("x", "$ship"), tokens='["$ship"]')
+    with pytest.raises(ValueError):
+        validate([s], result("x", text))
+    assert validate([s], result("x", "$ship到达"))
+
+
+@pytest.mark.parametrize(
+    "reason,content", [("length", "{}"), (None, "{}"), ("stop", "  "), ("stop", "bad json")]
+)
+def test_api_fail_closed(scene, tmp_path, monkeypatch, reason, content):
+    batch, options = scene
+    m = plan(batch, options, tmp_path, write=True)
+    d = collect(tmp_path, m, issue=True)[2][-1]
+    monkeypatch.setenv("DRAFT_API_KEY", "fake")
+    choice = {"message": {"content": content}}
+    if reason:
+        choice["finish_reason"] = reason
+    request = Mock(return_value=io.BytesIO(json.dumps({"choices": [choice]}).encode()))
+    monkeypatch.setattr(executor, "urlopen", request)
+    with pytest.raises(ValueError):
+        executor.api_request("https://offline.invalid", "s", "u", 16000)
+    request.assert_not_called()
+    with pytest.raises(ValueError):
+        collect(
+            tmp_path, m, target=d["id"], api={"endpoint": "https://offline.invalid", "max_tokens": 32768}
+        )
+    assert read(Path(d["checkpoint"]))["status"] == "failed" and not Path(d["output"]).exists()
+    assert json.loads(request.call_args.args[0].data)["max_tokens"] == 32768
+
+
+def test_highlights_and_order():
+    mark = {
+        "field": "script",
+        "field_line": 2,
+        "command": "SetTooltipHighlights",
+        "option": "x",
+        "slots": ["s"],
+        "fragments": ["fuel", "10"],
+        "unmatched": [],
+    }
+    glossary = Glossary([{"term": "fuel", "translation": "燃料"}])
+    script = 'FireAll Next\nSetTooltipHighlights x "fuel" 10'
+
+    def rebuild(t):
+        return highlights([mark], {"s": slot("s", "fuel 10")}, {"s": t}, script, glossary)
+
+    assert rebuild("燃料 10") == script.replace("fuel", "燃料")
+    for t in ["燃料燃料 10", "燃气 10", "10 燃料"]:
+        with pytest.raises(ValueError):
+            rebuild(t)
+
+
+def test_pack_isolates_group_rechecks_and_loads(scene, tmp_path, monkeypatch):
+    batch, options = scene
+    m = plan(batch, options, tmp_path, write=True)
+    a, d = collect(tmp_path, m, issue=True)[2]
+    out = result("a.text", "主文")
+    out["translations"] += result("a.options", "去")["translations"]
+    save(Path(a["output"]), out)
+    collect(tmp_path, m, target=a["id"])
+    response = {
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {"content": json.dumps(result("d.text", "译稿", "复核"))},
+            }
+        ],
+        "usage": {"total_tokens": 123},
+    }
+    monkeypatch.setenv("DRAFT_API_KEY", "fake")
+    monkeypatch.setattr(executor, "urlopen", Mock(return_value=io.BytesIO(json.dumps(response).encode())))
+    collect(tmp_path, m, target=d["id"], api={"endpoint": "https://offline.invalid", "max_tokens": 32768})
+    assert read(Path(d["checkpoint"]))["usage"]["total_tokens"] == 123
+
+    def assemble(b, rid, tx, terms):
+        return {
+            field_key(b.rules[rid], s["field"]): splice(b.rules[rid][s["field"]], [s], tx)
+            for s in b.units[rid + ".csv"]
+        }
+
+    monkeypatch.setattr(verify, "assemble", assemble)
+    render = Mock(side_effect=[{"rules.csv#a$options"}, set()])
+    monkeypatch.setattr(verify, "render", render)
+    report = verify.verify(batch, m, tmp_path, "pilot-1", tmp_path)
+    assert report["entries"] == report["quarantine"] == 1 and render.call_count == 2
+    assert (
+        read(tmp_path / "validation_report.json")["coverage"]["rules.csv#a$text"]["status"]
+        == "quarantine"
+    )
+    monkeypatch.syspath_prepend(str(ROOT.parent / "proxy-server"))
+    from lookup import DraftLoader
+
+    path = Path(report["package"])
+    loader = DraftLoader(path, 3489, VERSION, FILES)
+    hit = loader.lookup("rules.json", "rules.csv#d$text", "Threat d")
+    assert hit.source == "HIT" and hit.draft.translation == "译稿" and "复核" in hit.draft.review
+    assert loader.lookup("rules.json", "rules.csv#d$text", "changed").source == "STALE"
+    assert loader.lookup("rules.json", "rules.csv#a$text", "Threat a").source == "MISS"
+    assert DraftLoader(path, 3489, "bad", FILES).load() is None
+    run = Mock()
+    monkeypatch.setattr(publish.subprocess, "run", run)
+    smoke = Mock()
+    monkeypatch.setattr(publish, "smoke", smoke)
+    commands = publish.publish(path, "example", "/worker/drafts", "https://offline.invalid", True)[
+        "commands"
+    ]
+    run.assert_not_called()
+    smoke.assert_not_called()
+    assert commands[1][0] == "scp" and commands[1][-1].endswith(".tmp")
+    script = commands[2][-1]
+    assert script.index("sha256sum") < script.index("archive") < script.index("mv -f")
+
+
+def test_display_only_arc_and_quality(scene, monkeypatch, tmp_path):
+    import sys
+
+    batch, _ = scene
+    batch.snapshot = tmp_path
+    script = "rules.csv#a$script"
+    raw = 'SDR_CMD addSDInsurgentActivity 1 "ARC insurgent activity"'
+    batch.rules["a"]["script"] = raw
+    batch.entries[script] = Entry(raw, "旧稿", 0)
+    s = slot("a.script", "ARC insurgent activity", raw)
+    s["command"] = "SDR_CMD"
+    batch.fields[script].append(s)
+    translations = {"a.text": "新稿", "a.options": "走", "a.script": "ARC 叛乱活动"}
+    arc = SimpleNamespace(
+        SCRIPT_KEY=script,
+        API="starfarer.api.json",
+        ARC_UNREST="starfarer.api.jar#008199",
+        effective=lambda jar, entry: jar if f'"{jar}"' in entry.translation else None,
+    )
+    quality = Mock()
+    snapshots = Mock()
+    snapshots.read_entries.return_value = {arc.ARC_UNREST: "ARC 叛乱活动"}
+    monkeypatch.setitem(sys.modules, "para_tranz", SimpleNamespace(arc_unrest=arc))
+    monkeypatch.setitem(
+        sys.modules,
+        "ss_tool",
+        SimpleNamespace(
+            quality=quality, rules_highlights=SimpleNamespace(REVIEW_GROUPS={}), snapshots=snapshots
+        ),
+    )
+    assert verify.assemble(batch, "a", translations, None)[script].endswith('"ARC 叛乱活动"')
+    assert all(call.args[0].stage == 1 for call in quality.check_entry.call_args_list)
+    assert batch.entries[script].stage == 0 and batch.entries[script].translation == "旧稿"
+    translations["a.script"] = "其他"
+    with pytest.raises(ValueError, match="ARC"):
+        verify.assemble(batch, "a", translations, None)
+    s["command"] = "="
+    batch.assignments[s["id"]] = {"checks": ["predicate"]}
+    with pytest.raises(ValueError, match="显示赋值"):
+        verify.assemble(batch, "a", translations, None)
+
+
+def test_shadow_render_detects_derived_fallback(scene, tmp_path, monkeypatch):
+    import sys
+
+    batch, _ = scene
+    batch.snapshot = tmp_path / "base"
+    batch.repo = tmp_path
+    batch.game = tmp_path / "stock"
+    key = "rules.csv#a$text"
+    for file in FILES:
+        save(
+            batch.snapshot / file,
+            [{"key": key, "stage": 0, "translation": "旧稿"}] if file == FILES[0] else [],
+        )
+
+    def projected(raw):
+        return [{"id": "a", "text": raw.decode(), "options": "", "script": ""}]
+
+    def render(repo, game, snapshot, dest):
+        assert read(snapshot / FILES[0])[0] == {"key": key, "stage": 1, "translation": "新稿"}
+        for file in FILES:
+            save(dest / Path(file).with_suffix(".csv"), "回退")
+
+    mocks = SimpleNamespace(snapshots=Mock(), jars=Mock(), texts=SimpleNamespace(render_texts=render))
+    monkeypatch.setitem(sys.modules, "ss_tool", mocks)
+    monkeypatch.setitem(
+        sys.modules,
+        "para_tranz.csv_loader",
+        SimpleNamespace(csv_preserve=SimpleNamespace(projected_rows=projected)),
+    )
+    assert verify.render(batch, {key: "新稿"}, tmp_path / "work") == {key}
+    assert read(batch.snapshot / FILES[0])[0]["translation"] == "旧稿"
+    mocks.jars.validate_jars.assert_called_once()
+    mocks.snapshots.check_snapshot.assert_called_once()
+
+
+def test_bad_result_and_unknown_blind_mission(scene, tmp_path):
+    batch, opts = scene
+    opts["blind"] = ["typo"]
+    with pytest.raises(ValueError, match="未知任务线"):
+        plan(batch, opts, tmp_path, write=True)
+    for data in [
+        result("other", "甲"),
+        {"translations": result("k", "甲")["translations"] * 2},
+        dict(result("k", "甲"), highlights=[]),
+    ]:
+        with pytest.raises(ValueError):
+            validate([slot("k", "A")], data)
+
+
+def test_analysis_mixed_batch_and_truncation(tmp_path):
+    from common import digest
+    from sources import analysis
+
+    resources = []
+    for file in FILES:
+        path = tmp_path / "starsector-core" / Path(file).with_suffix(".csv")
+        save(path, "stock")
+        resources.append({"path": str(path), "sha256": digest(path)})
+    fields = {
+        "id": " r ",
+        "text": "hello",
+        "script": "",
+        "trigger": "hook",
+        "options": "",
+        "conditions": "",
+    }
+    rule = dict(fields, scene_id="s", source_path="rules.csv", source_line_start="2")
+    records = [
+        {
+            "kind": "analysis",
+            "format": "starsector-rules-jsonl",
+            "data": {"format_version": 10, "manifest": {"resources": resources}},
+        },
+        {
+            "kind": "rule",
+            "data": {"source_fields": fields, "source": {"path": "rules.csv", "line_start": 2}},
+        },
+        {"kind": "scene", "data": {"id": "s", "tasks": [], "rules": [0]}},
+        {"kind": "chapter", "data": {"scene": 0, "lines": [], "markdown": "台本"}},
+        {"kind": "complete"},
+    ]
+
+    def run(items):
+        path = tmp_path / "rules.analysis.jsonl"
+        save(path, "\n".join(json.dumps(x, separators=(",", ":")) for x in items))
+        return analysis(
+            path,
+            {" r ": rule},
+            {
+                "s": {
+                    "chapter": 0,
+                    "tasks": [],
+                    "markdown": "台本",
+                    "references": [],
+                    "development": False,
+                    "inactive": False,
+                }
+            },
+            {},
+            tmp_path,
+            10,
+        )
+
+    assert run(records)[2] == [" r "]
+    with pytest.raises(ValueError, match="不完整"):
+        run(records[:-1])
+    rule["text"] = "changed"
+    with pytest.raises(ValueError, match="不同批"):
+        run(records)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_smoke_headers_and_body(monkeypatch, stream):
+    monkeypatch.setenv("DRAFT_SMOKE_KEY", "offline")
+    data = (
+        'data: {"choices":[{"delta":{"reasoning_content":"元信息"}}]}\n\ndata: {"choices":[{"delta":{"content":"全文"}}]}\n\ndata: [DONE]\n'
+        if stream
+        else '{"choices":[{"message":{"content":"全文"}}]}'
+    )
+    entry = {"file": FILES[0], "key": "rules.csv# id $text", "original": "text", "translation": "全文"}
+    for release in ("new", "old"):
+        response = io.BytesIO(data.encode())
+        response.headers = {"X-Draft-Source": "HIT", "X-Draft-Release": release}
+        monkeypatch.setattr(publish, "urlopen", Mock(return_value=response))
+        if release == "new":
+            publish.smoke("https://offline.invalid", "new", entry, stream)
+        else:
+            with pytest.raises(ValueError, match="未命中"):
+                publish.smoke("https://offline.invalid", "new", entry, stream)
