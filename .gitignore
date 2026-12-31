@@ -1,1 +1,7 @@
 CLAUDE.md
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+/draft-builder/workpack/
+/draft-builder/runs/
+/draft-builder/releases/
