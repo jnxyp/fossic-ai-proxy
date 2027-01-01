@@ -47,6 +47,9 @@ def validate(slots, data):
         )
         for pattern in (r"\r\n|\r|\n", r"\\."):
             require(re.findall(pattern, src) == re.findall(pattern, text), f"换行或转义不符: {key}")
+        # Preserve the raw output for receipt checks; only the effective answer inherits.
+        if not note.strip() and expected[key].get("initial_note"):
+            row = dict(row, note=expected[key]["initial_note"])
         seen[key] = row
     require(seen.keys() == expected.keys(), f"漏译: {sorted(expected.keys() - seen.keys())}")
     return seen
@@ -102,14 +105,27 @@ def revision(run, manifest, uid, done):
         linked = {k for route in job["routes"].values() for k in route if k in ids}
         if key not in parents and not linked:
             continue
-        refs.append("### " + prior["scene"] + "（仅对应上述来路或相邻章节，勿视为共同经历）")
+        label = f"第 {prior['chapter']} 章" if "chapter" in prior else prior["scene"]
+        refs.append("### " + label + "（仅对应上述来路或相邻章节，勿视为共同经历）")
         refs.extend(
             f"{s['id']}：{done[key]['answers'][s['id']]['translation']}"
             for s in prior["slots"]
             if key in parents or s["id"] in linked
         )
     if refs:
-        body += "\n\n## 本轮上游译文（只读）\n" + "\n\n".join(refs)
+        offset = job.get("upstream_offset")
+        if offset is None:
+            # Older inputs have no recorded boundary; allow a missing glossary.
+            marker = re.search(
+                r"^## (?:本单元术语（只读）|虚拟实体术语（只读）|分支剧本|待译清单)$", body, re.MULTILINE
+            )
+            offset = marker.start() if marker else 0
+        section = [
+            "## 本轮上游译文（只读）",
+            "仅用于对齐术语、称呼与语气，不代表玩家在当前节点已得知后续分支内容。",
+            *refs,
+        ]
+        body = body[:offset] + "\n\n".join(section) + "\n\n" + body[offset:]
     return folder, parents, previous, body
 
 

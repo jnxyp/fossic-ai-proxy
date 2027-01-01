@@ -2,18 +2,32 @@
 
 import io
 import json
+import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from zipfile import ZipFile
 
 import pytest
 
+import builder
 import executor
 import publish
 import verify
-from common import FILES, ROOT, VERSION, field_key, project, read, rows, save, splice
+from common import (
+    FILES,
+    ROOT,
+    VERSION,
+    digest,
+    field_key,
+    project,
+    read,
+    rows,
+    save,
+    splice,
+)
 from executor import collect, validate
 from prepare import Glossary, clean, freeze_entities, plan, schedule
 from verify import highlights
@@ -102,7 +116,13 @@ def scene(tmp_path):
     b.review.prepare.side_effect = lambda z, n, slots: {
         "scope": [{"voices": []}],
         "slots": [{"id": s["id"], "role": s["role"], "tokens": []} for s in slots],
-        "script": "`scene:abc123`\n" + "".join(s["original"] for s in slots),
+        "script": (
+            "`scene:abc123`\n只翻译标有「待译」的原文块。保留定位码。\n"
+            + "".join(
+                f"**待译 · `{s['role']}`**　`{s['id']}` · L10\n\n~~~text\n{s['original']}\n~~~\n"
+                for s in slots
+            )
+        ),
     }
     b.review.check.return_value = {"errors": [], "review": [], "unresolved_highlights": []}
     b.coverage = lambda: {
@@ -132,6 +152,78 @@ def test_prompt_v4_and_scene_header(scene, tmp_path, rid, title):
         assert text.startswith(f"# {title}\n\n{note}\n\n任务：")
     else:
         assert text.startswith("任务：") and note not in text
+
+
+def test_story_prompts():
+    first, second = [
+        (ROOT / "prompts" / name).read_bytes().decode("utf-8")
+        for name in ("story-batch-v4.txt", "story-polish-v2.txt")
+    ]
+    for prompt in (first, second):
+        assert not prompt.startswith("\ufeff")
+        assert "..." in prompt.split("省略号", 1)[1].split("。", 1)[0]
+        assert "弯双引号（“”）" in prompt and "$变量" in prompt and "空格" in prompt
+    for rule in (
+        "不擅自给未敲定事项定性",
+        "按中文搭配自然融入",
+        "不拼凑累赘字面",
+        "同条内顺中文语序",
+        "高亮对应顺序",
+        "出声连读（含代入 $变量 试读）",
+        "修饰与时空挂靠",
+    ):
+        assert rule in first
+    assert "初译附带 note" in second and "不得清空" in second
+
+
+def test_script_layout_and_empty_sections(scene, tmp_path):
+    batch, options = scene
+    options["units"] = ["a.csv"]
+    save(Path(options["glossary"]), {"terms": []})
+    title = batch.contexts["a"]["name"] = "mission · intro"
+    script = f"""# 第 1 章 · `{title}`
+## `{title}`
+### 前情与公共引用 · 只读
+**引用**　`exit` · `公共正文 · leave` · `path`
+适用条件　`choice`
+~~~text
+later
+### 假标题
+~~~
+**引用**　`ask` · `选项前原文 · 一种可能的来路` · `path`
+~~~text
+before
+~~~
+### 称谓与动态替换 · 只读
+actors
+### 本章分支剧本
+opening
+"""
+    batch.review.prepare.side_effect = None
+    batch.review.prepare.return_value = {"script": script, "slots": [], "scope": [{"voices": []}]}
+    (job,) = plan(batch, options, tmp_path, write=True)["jobs"].values()
+    body = (tmp_path / job["input"]).read_text(encoding="utf-8")
+    assert body.count(title) == 1 and body.startswith("# " + title)
+    for label in ("人物和场景依据", "前情和对照", "本单元术语", "虚拟实体术语"):
+        assert label not in body
+    assert body.index("before") < body.index("actors") < body.index("opening")
+    assert body.index("opening") < body.index("### 下游公共引用") < body.index("`exit`")
+    assert body.index("`choice`") < body.index("later\n### 假标题") < body.index("## 待译清单")
+    only_exit = script[: script.index("**引用**　`ask`")] + "### 本章分支剧本\nopening"
+    assert "前情与公共引用" not in clean(only_exit)
+
+
+def test_polish_segment_preserves_fenced_text():
+    original = "只翻译标有「待译」的原文块。\n### 本章分支剧本\n~~~"
+    script = (
+        "# 分段 3 / 8 · `scene`\n本段 1 处。只译待译块。相邻文字仅供参考。\n"
+        f"**待译 · `正文`**　`x` · L5\n\n~~~~text\n{original}\n~~~~\n"
+    )
+    polished = clean(script, "scene", {"x": {"translation": "测试\n~~~", "note": " "}})
+    assert original in polished and "只译待译块" not in polished and "scene" not in polished
+    assert "~~~~text\n测试\n~~~\n~~~~" in polished and "初译注记" not in polished
+    with pytest.raises(ValueError, match="初译定位"):
+        clean(script, "scene", {})
 
 
 def test_unit_priority_selection_blind_and_routes(scene, tmp_path):
@@ -196,6 +288,19 @@ def test_script_splice(command):
     assert splice(raw, [slot("a", "Hello", raw)], {"a": "您好"}) == raw.replace("Hello", "您好")
 
 
+@pytest.mark.parametrize("marker", ["## 本单元术语（只读）", "## 分支剧本", "## 待译清单"])
+def test_legacy_upstream_placement(tmp_path, marker):
+    body = "intro\n\n" + marker + "\n\nend"
+    job = {"input": "batches/b/input.md", "depends": ["a"], "routes": {}}
+    save(tmp_path / job["input"], body)
+    job["version"] = digest([body, job])
+    manifest = {"prompt": "prompt", "jobs": {"a": {"scene": "入口", "slots": []}, "b": job}}
+    done = {"a": {"version": "v", "order": 0, "answers": {}, "ancestors": set()}}
+    text = executor.revision(tmp_path, manifest, "b", done)[-1]
+    assert text.index("intro") < text.index("## 本轮上游译文") < text.index(marker)
+    assert text.endswith("end")
+
+
 def test_resume_rolling_and_invalidation(scene, tmp_path):
     batch, options = scene
     m = plan(batch, options, tmp_path, write=True)
@@ -213,7 +318,11 @@ def test_resume_rolling_and_invalidation(scene, tmp_path):
     collect(tmp_path, m, target=a["id"])
     done, _, ready = collect(tmp_path, m, issue=True)
     b = ready[0]
-    assert len(done) == 1 and "上游新稿" in Path(b["task"]).read_text(encoding="utf8")
+    text = Path(b["task"]).read_text(encoding="utf8")
+    assert len(done) == 1 and "不代表玩家在当前节点已得知后续分支内容" in text
+    assert text.index("## 前情和对照") < text.index("## 本轮上游译文") < text.index("上游新稿")
+    assert text.index("上游新稿") < text.index("## 本单元术语") < text.index("## 分支剧本")
+    assert text.rstrip().endswith("b.text · text · 变量：")
     save(Path(b["output"]), result("b.text", "乙"))
     collect(tmp_path, m, target=b["id"])
     assert len(collect(tmp_path, m, issue=True)[0]) == 2
@@ -396,6 +505,93 @@ def test_frozen_entity_hints_only_for_selected_slots(scene, tmp_path):
         else:
             assert "## 虚拟实体术语" not in text
     assert manifest == plan(batch, options, tmp_path, write=False)
+
+
+def test_prepare_polish_cli_and_verify(scene, tmp_path, monkeypatch, capsys):
+    batch, opts = scene
+    batch.snapshot = tmp_path / "repo"
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    with ZipFile(inputs / "rules.workpack.zip", "w"):
+        pass
+    for table in ("rules.clustered.csv", "rules.analysis.jsonl"):
+        save(inputs / table, "sample")
+    for file in FILES:
+        save(batch.snapshot / file, [])
+    monkeypatch.setattr(builder, "Batch", Mock(return_value=batch))
+    monkeypatch.setattr(
+        verify,
+        "assemble",
+        lambda b, rid, tx, terms, *, notices: {
+            field_key(b.rules[rid], s["field"]): splice(b.rules[rid][s["field"]], [s], tx)
+            for s in b.units[rid + ".csv"]
+        },
+    )
+    render = Mock(return_value=set())
+    monkeypatch.setattr(verify, "render", render)
+
+    def cli(*args):
+        monkeypatch.setattr(sys, "argv", ["builder.py", *map(str, args)])
+        builder.main()
+        return json.loads(capsys.readouterr().out)
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    cli(
+        "prepare",
+        first,
+        "--repo",
+        batch.snapshot,
+        "--inputs",
+        inputs,
+        "--game",
+        tmp_path / "stock",
+        "--glossary",
+        opts["glossary"],
+        "--entities",
+        entity_source(tmp_path),
+        "--units",
+        "a.csv",
+        "b.csv",
+    )
+    (a,) = cli("ready", first)["ready"]
+    data = result("a.text", "初译正文", "复核指代")
+    data["translations"].extend(result("a.options", "去")["translations"])
+    save(Path(a["output"]), data)
+    cli("validate-unit", first, a["id"])
+    with pytest.raises(ValueError, match="相互独立"):
+        cli("prepare-polish", first, first)
+    with pytest.raises(ValueError, match="初译未通过自检"):
+        cli("prepare-polish", first, second)
+    assert cli("prepare-polish", first, second, "--units", "a.csv")["units"] == 1
+    (b,) = cli("ready", second)["ready"]
+    text = Path(b["task"]).read_bytes().decode("utf-8")
+    assert text.startswith((ROOT / "prompts/story-polish-v2.txt").read_text(encoding="utf-8"))
+    assert "只翻译标有" not in text and text.count("**待审初译（Pass 1）**") == 2
+    assert text.count("**初译注记（Pass 1，默认继承）**") == 1
+    assert text.index("Threat a") < text.index("初译正文") < text.index("复核指代") < text.index("Go")
+    final = result("a.text", "终稿", "  ")
+    final["translations"].extend(result("a.options", "出发", "新增疑点")["translations"])
+    save(Path(b["output"]), final)
+    cli("validate-unit", second, b["id"])
+    assert cli("ready", second)["completed"] == 1
+    args = ("verify", second, "--release", "review", "--dest", tmp_path / "packages")
+    report = cli(*args)
+    batch.review.check.assert_called_once()
+    render.assert_called_once()
+    assert report["pending"] == report["quarantine"] == 0 and report["entries"] == 2
+    entries = read(Path(report["package"]))["entries"]
+    assert {e["translation"]: e["review_info"]["note"] for e in entries} == {
+        "终稿": "复核指代",
+        "go:出发": "新增疑点",
+    }
+    assert read(Path(b["output"])) == final and read(Path(a["output"])) == data
+    data["translations"][0]["note"] = "变更"
+    save(Path(a["output"]), data)
+    with pytest.raises(ValueError, match="初译未通过自检"):
+        cli(*args)
+    cli("validate-unit", first, a["id"])
+    with pytest.raises(ValueError, match="基线或任务版本变更"):
+        cli(*args)
 
 
 def test_pack_isolates_group_rechecks_and_loads(scene, tmp_path, monkeypatch):

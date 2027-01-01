@@ -10,8 +10,9 @@ from pathlib import Path
 from common import PROMPT, VERSION, digest, field_key, read, require, save
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
-from starsector_glossary import Glossary as Index, parse_terms  # noqa: E402
-from starsector_glossary.entities import FILENAME, from_repo  # noqa: E402
+from starsector_glossary import Glossary as Index
+from starsector_glossary import parse_terms
+from starsector_glossary.entities import FILENAME, from_repo
 
 
 class Glossary(Index):
@@ -32,27 +33,86 @@ def freeze_entities(run, repo, source=None):
     return path
 
 
-def clean(script):
-    # Leave game text (including its own escapes and Markdown) byte-for-byte intact.
-    out = []
-    fence = None
-    for line in script.split("\n"):
-        if fence:
-            out.append(line)
-            if line == fence:
-                fence = None
-            continue
+def script_blocks(script):
+    # Keep game text opaque, even when it looks like a heading or a slot marker.
+    lines = iter(script.split("\n"))
+    for line in lines:
         match = re.fullmatch(r"(~{3,})text", line)
-        if match:
-            fence = match[1]
+        if not match:
+            yield line, False
+            continue
+        block = [line]
+        for line in lines:
+            block.append(line)
+            if line == match[1]:
+                break
+        else:
+            raise ValueError("台本中的原文块未闭合")
+        yield "\n".join(block), True
+
+
+def fenced(text):
+    fence = "~" * max(3, 1 + max(map(len, re.findall(r"~+", text)), default=0))
+    return f"{fence}text\n{text}\n{fence}"
+
+
+def clean(script, title="", drafts=None):
+    main, downstream = [], []
+    out = main
+    refs = "### 前情与公共引用 · 只读"
+    in_refs = False
+    slot = None
+    shown = set()
+    for line, block in script_blocks(script):
+        if block:
+            out.append(line)
+            if slot is not None:
+                require(slot in drafts and slot not in shown, f"初译定位不符: {slot}")
+                shown.add(slot)
+                row = drafts[slot]
+                out.extend(["", "**待审初译（Pass 1）**", "", fenced(row["translation"])])
+                if row["note"].strip():
+                    out.extend(["", "**初译注记（Pass 1，默认继承）**", "", fenced(row["note"])])
+                slot = None
+            continue
+        if line.startswith("#"):
+            in_refs = line == refs
+            out = main
+            if in_refs:
+                continue
+            if title and line.endswith(f"`{title}`"):
+                if line.startswith(("# 第 ", "# 分段 ")):
+                    line = line.rsplit(" · `", 1)[0]
+                elif line == f"## `{title}`":
+                    continue
+        if in_refs and line.startswith("**引用**"):
+            # The analyzer labels outgoing Shared links 公共正文, unlike incoming
+            # choices/state writers. Move the whole reference, guards and scripts.
+            if " · `公共正文 · " in line:
+                out = downstream
+            else:
+                out = main
+                if refs not in main:
+                    main.extend([refs, ""])
+        if drafts is not None:
+            line = line.removeprefix("只翻译标有「待译」的原文块。")
+            line = re.sub(r"^(本段 \d+ 处。)只译待译块。", r"\1", line)
+            header = re.match(r"^\*\*待译 · .+?\*\*　(`+)(.+?)\1 · L\d+", line)
+            if header:
+                slot = header[2].removeprefix(" ").removesuffix(" ")
         if line.startswith(("<a id=", "**来源 ", "[阅读顺序]", "[完整台本]")):
             continue
         line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
         line = re.sub(r"`?(?:scene|term|memory|rule-edge|forest|chain|interaction):[\da-f]+`?", "", line)
         line = re.sub(r"\bL\d+(?:[–-]\d+)?\s*·?\s*", "", line)
         line = re.sub(r"\b[A-Za-z]:[\\/][^`\n]+", "", line)
-        out.append(line.rstrip(" ·"))
-    return "\n".join(out)
+        if line.strip(" ·") or (out and out[-1]):
+            out.append(line.rstrip(" ·"))
+    if drafts is not None:
+        require(shown == drafts.keys(), "台本与初译槽位不符")
+    if downstream:
+        main.extend(["", "### 下游公共引用（只读，勿提前写入开场选项）", "", *downstream])
+    return "\n".join(main).strip("\n")
 
 
 def schedule(batch, missions, units):
@@ -173,7 +233,7 @@ def references(batch, slots, blind, hops):
     return parts, rolling
 
 
-def task(batch, name, blind, hops, terms, entities):
+def task(batch, name, blind, hops, terms, entities, drafts=None):
     slots = batch.units[name]
     sid = slots[0]["scene_id"]
     c = batch.contexts[sid]
@@ -189,20 +249,25 @@ def task(batch, name, blind, hops, terms, entities):
     lines = [f"# {title}"] if title else []
     if title or any(prior):
         lines.append("只读：场景名仅供开发定位，勿直接照搬进选项或台词。")
-    lines += ["任务：" + ", ".join(missions), info, "## 人物和场景依据（只读）"]
+    if missions:
+        lines.append("任务：" + ", ".join(missions))
+    lines.append(info)
+    evidence = []
     for subject in c["subjects"]:
-        lines.append(f"{subject['role']}：{subject['name']} · {subject['basis']}")
+        evidence.append(f"{subject['role']}：{subject['name']} · {subject['basis']}")
     for p in c["prerequisites"]:
-        lines.append(f"前置：{p['mission']} · {p['variable']} · {p['stages']}")
+        evidence.append(f"前置：{p['mission']} · {p['variable']} · {p['stages']}")
     for voice in prepared["scope"][0]["voices"]:
-        lines.append(f"{voice['slot']} · {voice['name']} · {voice['evidence']}")
+        evidence.append(f"{voice['slot']} · {voice['name']} · {voice['evidence']}")
     matches = terms.find_matches("\n".join(s["original"] for s in slots), entities)
-    lines += [
-        "## 前情和对照（只读）",
-        *refs,
-        "## 本单元术语（只读）",
-        *(t.describe("：") for t in matches if not t.virtual),
-    ]
+    if evidence:
+        lines += ["## 人物和场景依据（只读）", *evidence]
+    if refs:
+        lines += ["## 前情和对照（只读）", *refs]
+    upstream_offset = len("\n\n".join(lines)) + 2
+    manual = [t.describe("：") for t in matches if not t.virtual]
+    if manual:
+        lines += ["## 本单元术语（只读）", *manual]
     if any(t.virtual for t in matches):
         lines += [
             "## 虚拟实体术语（只读）",
@@ -211,7 +276,7 @@ def task(batch, name, blind, hops, terms, entities):
         ]
     lines += [
         "## 分支剧本",
-        clean(prepared["script"]),
+        clean(prepared["script"], title, drafts),
         "## 待译清单",
     ]
     for item in prepared["slots"]:
@@ -229,10 +294,11 @@ def task(batch, name, blind, hops, terms, entities):
         "chapter": c["chapter"],
         "slots": [{k: s[k] for k in ("id", "original", "tokens")} for s in slots],
         "routes": rolling,
+        "upstream_offset": upstream_offset,
     }, "\n\n".join(lines)
 
 
-def plan(batch, options, run, *, write):
+def plan(batch, options, run, *, write, pass1=None):
     known = {t["mission"] for c in batch.contexts.values() for t in c["tasks"]}
     unknown = (set(options["missions"]) | set(options["blind"])) - known
     require(not unknown, f"未知任务线: {sorted(unknown)}")
@@ -244,8 +310,15 @@ def plan(batch, options, run, *, write):
     jobs = {}
     names = {}
     for name, deps in order:
-        job, body = task(batch, name, set(options["blind"]), options["hops"], terms, entities)
         uid = digest(name)[:16]
+        drafts = pass1[uid]["answers"] if pass1 is not None else None
+        job, body = task(batch, name, set(options["blind"]), options["hops"], terms, entities, drafts)
+        if drafts is not None:
+            job["pass1_version"] = pass1[uid]["version"]
+            for slot in job["slots"]:
+                note = drafts[slot["id"]]["note"]
+                if note.strip():
+                    slot["initial_note"] = note
         names[name] = uid
         job["depends"] = [names[n] for n in deps]
         job["input"] = f"batches/{uid}/input.md"
@@ -255,12 +328,13 @@ def plan(batch, options, run, *, write):
         if write:
             save(run / job["input"], body)
         jobs[uid] = job
+    prompt = PROMPT if pass1 is None else PROMPT.with_name("story-polish-v2.txt")
     return {
         "schema": "draft-run-v1",
         "project_id": 3489,
         "game_version": VERSION,
         "entry_format": "v3",
-        "prompt": PROMPT.read_text(encoding="utf-8"),
+        "prompt": prompt.read_text(encoding="utf-8"),
         "options": options,
         "jobs": jobs,
     }
