@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 FILES = ("data/campaign/rules.json", "data/campaign/rules/askoniaCrisis2.json")
 VERSION = "0.98.5a-RC10"
 MODEL = "starsector-story-draft"
-PROMPT = ROOT / "prompts/story-batch-v3.txt"
+PROMPT = ROOT / "prompts/story-batch-v4.txt"
 GLOSSARY = ROOT.parent / "proxy-server/glossary/starsector-terms.json"
 
 

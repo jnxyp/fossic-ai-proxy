@@ -199,7 +199,10 @@ def task(batch, name, blind, hops, terms):
     info = "触发：" + "、".join(filter(None, triggers))
     if prior:
         info += "；可能入口：" + " / ".join(prior)
-    lines = [f"# {title}", "任务：" + ", ".join(missions), info, "## 人物和场景依据（只读）"]
+    lines = [f"# {title}"] if title else []
+    if title or any(prior):
+        lines.append("只读：场景名仅供开发定位，勿直接照搬进选项或台词。")
+    lines += ["任务：" + ", ".join(missions), info, "## 人物和场景依据（只读）"]
     for subject in c["subjects"]:
         lines.append(f"{subject['role']}：{subject['name']} · {subject['basis']}")
     for p in c["prerequisites"]:

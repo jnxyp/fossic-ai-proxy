@@ -4,6 +4,8 @@
 
 ## 准备与领批
 
+准备时将 [v4 提示词](prompts/story-batch-v4.txt) 写入运行清单。剧本头部的场景名仅供开发定位，不直接照搬进选项或台词。
+
 同批 `rules.workpack.zip`、`rules.clustered.csv` 和 `rules.analysis.jsonl` 放在 `workpack/`，或指定 `--inputs`。默认从同级检出的 `Starsector-Localization-CN` 和 `starsector-rules-analyzer` 读取快照及可信 `review.py`，可用 `--repo`、`--review` 覆盖。只用本机可信的任务目录。
 
 ```powershell
