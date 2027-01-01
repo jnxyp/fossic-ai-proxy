@@ -114,6 +114,26 @@ def scene(tmp_path):
     return b, options
 
 
+@pytest.mark.parametrize("rid, title", [("a", "剧情a"), ("a", ""), ("b", "")])
+def test_prompt_v4_and_scene_header(scene, tmp_path, rid, title):
+    batch, options = scene
+    batch.contexts[rid]["name"] = title
+    options["units"] = [f"{rid}.csv"]
+    manifest = plan(batch, options, tmp_path, write=True)
+    assert manifest["entry_format"] == "v3"
+    assert manifest["prompt"] == (ROOT / "prompts/story-batch-v4.txt").read_text(encoding="utf-8")
+    (job,) = manifest["jobs"].values()
+    assert job["scene"] == title
+    text = (tmp_path / job["input"]).read_text(encoding="utf-8")
+    note = "只读：场景名仅供开发定位，勿直接照搬进选项或台词。"
+    if rid == "b":
+        assert text.startswith(note) and "可能入口：剧情a" in text
+    elif title:
+        assert text.startswith(f"# {title}\n\n{note}\n\n任务：")
+    else:
+        assert text.startswith("任务：") and note not in text
+
+
 def test_unit_priority_selection_blind_and_routes(scene, tmp_path):
     batch, options = scene
     batch.units = dict(reversed(batch.units.items()))
