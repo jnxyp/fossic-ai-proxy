@@ -23,14 +23,33 @@ from executor import collect
 from prepare import Glossary
 
 
-def highlights(marks, slots, translations, script, glossary):
+def highlights(marks, slots, translations, script, glossary, *, notices=None):
     """Only bind unchanged fragments or unique human glossary matches at their source location."""
     lines = script.split("\n")
     for mark in marks:
-        require(mark["slots"] and mark["fragments"] and not mark["unmatched"], "高亮无可靠位置")
+        require(
+            mark["slots"] and mark["fragments"] and all(k in slots for k in mark["slots"]),
+            "高亮无可靠位置",
+        )
         require(all(k in translations for k in mark["slots"]), "高亮联审成员缺失")
+        # The analyzer lists all arguments in command order, including stale ones.
+        unmatched = [
+            f for f in mark["fragments"] if not any(f in slots[k]["original"] for k in mark["slots"])
+        ]
+        require(unmatched == mark["unmatched"], "高亮未匹配参数与原文不一致")
+        if unmatched and notices is not None:
+            notices.append(
+                {"field": mark["field"], "field_line": mark["field_line"], "fragments": unmatched}
+            )
         targets = []
         for fragment in mark["fragments"]:
+            if fragment in unmatched:
+                require(
+                    all(fragment not in translations[k] for k in mark["slots"]),
+                    "译文新增原版未匹配高亮: " + fragment,
+                )
+                targets.append(fragment)
+                continue
             possible = {fragment, glossary.target(fragment)} - {None}
             used = set()
             for k in mark["slots"]:
@@ -62,6 +81,8 @@ def highlights(marks, slots, translations, script, glossary):
         require([m[0].strip('"') for m in tokens] == expected, "高亮命令与分析位置不一致")
         for token, target in reversed(list(zip(tokens[-len(targets) :], targets))):
             require(not re.search(r'["\\\r\n]', target), "高亮参数含控制字符")
+            if token[0].strip('"') == target:
+                continue
             if token[0].startswith('"') or " " in target:
                 target = '"' + target + '"'
             line = line[: token.start()] + target + line[token.end() :]
@@ -69,7 +90,7 @@ def highlights(marks, slots, translations, script, glossary):
     return "\n".join(lines)
 
 
-def assemble(batch, rid, translations, glossary):
+def assemble(batch, rid, translations, glossary, *, notices=None):
     from para_tranz import arc_unrest
     from ss_tool import quality, rules_highlights, snapshots
 
@@ -93,7 +114,12 @@ def assemble(batch, rid, translations, glossary):
     script = field_key(rule, "script")
     if marks and rid not in rules_highlights.REVIEW_GROUPS:
         command = highlights(
-            marks, batch.slots, translations, result.get(script, project(rule["script"])), glossary
+            marks,
+            batch.slots,
+            translations,
+            result.get(script, project(rule["script"])),
+            glossary,
+            notices=notices,
         )
         if script in batch.entries:
             result[script] = command
@@ -198,7 +224,14 @@ def verify(batch, manifest, run, release, dest):
             answers[k] = row
             groups[batch.slots[k]["rule_id"]].append(k)
             origins[k] = uid
-    report = {"pending": pending, "coverage": coverage, "quarantine": {}, "review": [], "release": None}
+    report = {
+        "pending": pending,
+        "coverage": coverage,
+        "quarantine": {},
+        "vanilla_unmatched_highlights": {},
+        "review": [],
+        "release": None,
+    }
     path = run / "validation_report.json"
     save(path, report)
     require(answers, "未收到通过即时自检的结果")
@@ -220,14 +253,17 @@ def verify(batch, manifest, run, release, dest):
                 coverage[k].update(status="quarantine", reason=reason)
 
     for rid, ids in groups.items():
+        notices = []
         try:
             for k in ids:
                 require(k not in errors, errors.get(k, ""))
-            fields = assemble(batch, rid, translations, glossary)
+            fields = assemble(batch, rid, translations, glossary, notices=notices)
             candidates.update(fields)
             owner.update(dict.fromkeys(fields, rid))
         except ValueError as e:
             isolate(rid, str(e))
+        if notices:
+            report["vanilla_unmatched_highlights"][rid] = notices
     save(path, report)
     # Fail closed on unlocalized checker failures. For identified keys remove
     # their entire linked rule, then start all gates again with a fresh copy.

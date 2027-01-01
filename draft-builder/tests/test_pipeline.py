@@ -260,18 +260,27 @@ def test_api_fail_closed(scene, tmp_path, monkeypatch, reason, content):
     assert json.loads(request.call_args.args[0].data)["max_tokens"] == 32768
 
 
-def test_highlights_and_order():
+@pytest.mark.parametrize("ellipsis", ["…", "……"])
+def test_validate_ellipsis(ellipsis):
+    slots = [slot("s", "Wait...")]
+    with pytest.raises(ValueError, match=r"禁用中文省略号，请用 \.\.\.: s"):
+        validate(slots, result("s", "等等" + ellipsis))
+    assert validate(slots, result("s", "等等..."))
+
+
+@pytest.mark.parametrize("stale", [[], ["$dist"]])
+def test_highlights_and_order(stale):
     mark = {
         "field": "script",
         "field_line": 2,
         "command": "SetTooltipHighlights",
         "option": "x",
         "slots": ["s"],
-        "fragments": ["fuel", "10"],
-        "unmatched": [],
+        "fragments": ["fuel", *stale, "10"],
+        "unmatched": stale,
     }
     glossary = Glossary([{"term": "fuel", "translation": "燃料"}])
-    script = 'FireAll Next\nSetTooltipHighlights x "fuel" 10'
+    script = 'FireAll Next\nSetTooltipHighlights x "fuel" ' + " ".join([*stale, "10"])
 
     def rebuild(t):
         return highlights([mark], {"s": slot("s", "fuel 10")}, {"s": t}, script, glossary)
@@ -280,6 +289,86 @@ def test_highlights_and_order():
     for t in ["燃料燃料 10", "燃气 10", "10 燃料"]:
         with pytest.raises(ValueError):
             rebuild(t)
+    mark["field"] = "conditions"
+    with pytest.raises(ValueError, match="不可改写控制列高亮"):
+        rebuild("燃料 10")
+
+
+def test_unmatched_highlights_require_exact_source_and_command():
+    mark = {
+        "field": "script",
+        "field_line": 1,
+        "command": "SetTextHighlights",
+        "option": None,
+        "slots": ["s"],
+        "fragments": ["$dist", "old name"],
+        "unmatched": ["$dist", "old name"],
+    }
+    script = 'SetTextHighlights  $dist "old name"'
+    slots = {"s": slot("s", "Hello"), "t": slot("t", "$dist")}
+    glossary = Glossary([{"term": "old name", "translation": "旧名"}])
+
+    def rebuild(m, text="你好", command=script, **others):
+        return highlights([m], slots, {"s": text, **others}, command, glossary)
+
+    assert rebuild(mark) == script
+    with pytest.raises(ValueError, match="未匹配参数与原文不一致"):
+        rebuild(dict(mark, slots=["s", "t"]), t="$dist")
+    with pytest.raises(ValueError, match="未匹配参数与原文不一致"):
+        rebuild(dict(mark, unmatched=[]))
+    with pytest.raises(ValueError, match="新增原版未匹配高亮"):
+        rebuild(mark, "你好 $dist")
+    with pytest.raises(ValueError, match="命令与分析位置不一致"):
+        rebuild(mark, command=script.replace("$dist", "$reward"))
+    with pytest.raises(ValueError, match="高亮无可靠位置"):
+        rebuild(dict(mark, slots=[]))
+    with pytest.raises(ValueError, match="联审成员缺失"):
+        rebuild(dict(mark, slots=["s", "t"]))
+
+
+@pytest.mark.parametrize("bad_text", ["无目标", "威胁威胁", "Threat 威胁"])
+def test_vanilla_highlights_report_and_isolation(scene, tmp_path, monkeypatch, bad_text):
+    import sys
+
+    batch, options = scene
+    manifest = plan(batch, options, tmp_path, write=True)
+    a, d = collect(tmp_path, manifest, issue=True)[2]
+    for job, text in [(a, bad_text), (d, "威胁")]:
+        rid = job["unit"].split(".")[0]
+        out = result(rid + ".text", text)
+        if rid == "a":
+            out["translations"] += result("a.options", "去")["translations"]
+        save(Path(job["output"]), out)
+        collect(tmp_path, manifest, target=job["id"])
+        raw = 'SetTextHighlights "$dist" Threat'
+        key = field_key(batch.rules[rid], "script")
+        batch.rules[rid]["script"] = raw
+        batch.files[key] = FILES[0]
+        batch.entries[key] = Entry(raw, "", 0)
+        batch.marks[rid] = [
+            {
+                "field": "script",
+                "field_line": 1,
+                "command": "SetTextHighlights",
+                "option": None,
+                "slots": [rid + ".text"],
+                "fragments": ["$dist", "Threat"],
+                "unmatched": ["$dist"],
+            }
+        ]
+    monkeypatch.setitem(sys.modules, "para_tranz", Mock())
+    monkeypatch.setitem(sys.modules, "ss_tool", Mock(rules_highlights=SimpleNamespace(REVIEW_GROUPS={})))
+    monkeypatch.setattr(verify, "render", Mock(return_value=set()))
+    output = verify.verify(batch, manifest, tmp_path, "pilot", tmp_path)
+    report = read(tmp_path / "validation_report.json")
+    assert report["vanilla_unmatched_highlights"]["d"] == [
+        {"field": "script", "field_line": 1, "fragments": ["$dist"]}
+    ]
+    assert report["quarantine"]["a"]["reason"] == "高亮目标缺失或重复: Threat"
+    assert {e["key"]: e["translation"] for e in read(Path(output["package"]))["entries"]} == {
+        "rules.csv#d$text": "威胁",
+        "rules.csv#d$script": 'SetTextHighlights "$dist" 威胁',
+    }
 
 
 def entity_source(tmp_path):
@@ -332,7 +421,7 @@ def test_pack_isolates_group_rechecks_and_loads(scene, tmp_path, monkeypatch):
     collect(tmp_path, m, target=d["id"], api={"endpoint": "https://offline.invalid", "max_tokens": 32768})
     assert read(Path(d["checkpoint"]))["usage"]["total_tokens"] == 123
 
-    def assemble(b, rid, tx, terms):
+    def assemble(b, rid, tx, terms, *, notices):
         assert terms.target("Threat") == "威胁" and terms.target("Wolf (P)") is None
         return {
             field_key(b.rules[rid], s["field"]): splice(b.rules[rid][s["field"]], [s], tx)
