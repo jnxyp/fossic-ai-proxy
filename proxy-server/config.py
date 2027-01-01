@@ -6,7 +6,7 @@ from typing import Literal, Optional
 
 import yaml
 
-from glossary import GlossaryLoader, make_glossary_loader
+from glossary import LayeredGlossary, make_glossary_loader
 from logger import get_logger
 from lookup import DraftLoader, valid_file
 from thinking import THINKING_MODE_ALLOWED_EFFORTS
@@ -14,7 +14,6 @@ from thinking import THINKING_MODE_ALLOWED_EFFORTS
 log = get_logger()
 PROMPTS_DIR = Path("prompts")
 
-VALID_GLOSSARY_MODES = ("system_message", "translation_options")
 VALID_PROMPT_POSITIONS = ("system", "user_prefix")
 VALID_MAX_TOKENS_FIELDS = ("max_tokens", "max_completion_tokens")
 
@@ -58,14 +57,12 @@ class ModelConfig:
     owned_by: str = "fossic"
     system_prompt: str = ""
     system_prompt_position: Literal["system", "user_prefix"] = "system"
-    glossary: Optional[GlossaryLoader] = None
-    glossary_mode: Literal["system_message", "translation_options"] = "system_message"
+    glossary: Optional[LayeredGlossary] = None
     thinking_mode: str = "none"
     default_reasoning_effort: Optional[str] = None
     allowed_reasoning_efforts: Optional[tuple[str, ...]] = None
     max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     default_max_tokens: Optional[int] = None
-    force_non_stream: bool = False
     include_thoughts: bool = False
     thinking_heartbeat: bool = False
     extra_body: dict = field(default_factory=dict)
@@ -95,11 +92,14 @@ class AppConfig:
     log_level: str = "info"
 
 
-def _load_glossary(entry: dict, name: str) -> Optional[GlossaryLoader]:
+def _load_glossary(entry: dict, name: str, base_dir: Path) -> Optional[LayeredGlossary]:
     glossary_file = entry.get("glossary_file")
+    virtual = entry.get("virtual_glossary_file")
     if not glossary_file:
+        if virtual:
+            raise ValueError(f"Model '{name}' needs glossary_file with virtual_glossary_file")
         return None
-    loader = make_glossary_loader(glossary_file)
+    loader = make_glossary_loader(base_dir / "glossary", glossary_file, virtual)
     log.info(f"model '{name}' glossary registered: {glossary_file} (loaded on first use)")
     return loader
 
@@ -179,10 +179,6 @@ def load_config(path: str = "config.yaml") -> AppConfig:
         if upstream_id not in upstreams:
             raise ValueError(f"Model '{mid}' references unknown upstream_id '{upstream_id}'")
 
-        glossary_mode = m.get("glossary_mode", "system_message")
-        if glossary_mode not in VALID_GLOSSARY_MODES:
-            raise ValueError(f"Model '{mid}' has invalid glossary_mode '{glossary_mode}'")
-
         prompt_pos = m.get("system_prompt_position", "system")
         if prompt_pos not in VALID_PROMPT_POSITIONS:
             raise ValueError(f"Model '{mid}' has invalid system_prompt_position '{prompt_pos}'")
@@ -227,14 +223,12 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             owned_by=m.get("owned_by") or upstream_id,
             system_prompt=_load_prompt(m, mid, base_dir),
             system_prompt_position=prompt_pos,
-            glossary=_load_glossary(m, mid),
-            glossary_mode=glossary_mode,
+            glossary=_load_glossary(m, mid, base_dir),
             thinking_mode=thinking_mode,
             default_reasoning_effort=default_effort,
             allowed_reasoning_efforts=allowed_efforts,
             max_tokens_field=max_tokens_field,
             default_max_tokens=m.get("default_max_tokens"),
-            force_non_stream=bool(m.get("force_non_stream", False)),
             include_thoughts=bool(m.get("include_thoughts", False)),
             thinking_heartbeat=bool(m.get("thinking_heartbeat", False)),
             extra_body=dict(m.get("extra_body") or {}),

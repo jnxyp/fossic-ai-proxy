@@ -14,6 +14,8 @@ $py = '..\..\Starsector-Localization-CN\.venv\Scripts\python.exe'
 & $py -B -X utf8 builder.py ready runs/pilot
 ```
 
+`--glossary` 指定人工术语表。默认从 `--repo` 的六份快照生成虚拟实体表，也可用 `--entities <path>` 载入 `starsector-entities-v1` 文件。`prepare` 将实体表固定到运行目录的 `starsector-entities.json`，并在 `manifest.json` 记录其路径和摘要。验收读取固定副本，不重新读取实体快照。仅检索本单元待译槽位，命中时在人工术语下方附上限定用途的实体提示。高亮自动绑定只接受原片段或人工术语表中的唯一译法。
+
 `--units` 可传一个或多个 `queue.csv` 的完整 `unit` 路径。省略两类筛选则全量排期，优先含状态 0 的任务线。`--hops 1` 只取直接来路，默认两跳；`--blind-missions` 屏蔽所列任务的快照译文。`coverage.json` 记录两表所有键，`manifest.json` 记录输入版本、完整默认单元、顺序、依赖和路径。准备不会触发翻译。
 
 T3 调度器按 `ready` 返回的顺序分发，每个 ID 同时只派一次。不同任务线可并发。同线通过自检后再次运行 `ready`，自动装配上游新稿、开放下一单元。配置 `antigravity` / `gemini-4-neon`、`thought_level=high`。子代理只读指定 `task.md`，只写同目录的 `output.json`，随后执行自检。不要把清单、校验报告或其他单元交给模型。

@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 from common import GLOSSARY, ROOT, digest, private_workspace, read, require, save
 from executor import collect
-from prepare import plan
+from prepare import freeze_entities, plan
 from publish import publish
 from sources import Batch
 from verify import verify
@@ -41,6 +41,10 @@ def workflow(args):
             return {"completed": len(done), "pending": len(pending), "ready": ready}
         return {"id": args.id, "status": "complete"}
     run.mkdir(parents=True, exist_ok=True)
+    if args.command == "prepare":
+        options["entities"] = str(freeze_entities(run, Path(options["repo"]), args.entities))
+    else:
+        require(options.get("entities"), "缺少实体基线，请重新 prepare")
     root = Path(options["inputs"])
     with ZipFile(root / "rules.workpack.zip") as archive, tempfile.TemporaryDirectory(dir=run) as tmp:
         batch = Batch(options, archive, Path(tmp))
@@ -52,6 +56,7 @@ def workflow(args):
                 root / "rules.clustered.csv",
                 root / "rules.analysis.jsonl",
                 Path(options["glossary"]),
+                Path(options["entities"]),
                 batch.snapshot / "data/campaign/rules.json",
                 batch.snapshot / "data/campaign/rules/askoniaCrisis2.json",
             ]
@@ -90,6 +95,7 @@ def main():
                 / "starsector-rules-analyzer/crates/analyzer/src/export/review.py",
             )
             p.add_argument("--glossary", type=Path, default=GLOSSARY)
+            p.add_argument("--entities", type=Path)
             for opt in ("missions", "blind-missions", "units"):
                 p.add_argument("--" + opt, nargs="+", default=[])
             p.add_argument("--hops", type=int, choices=(1, 2), default=2)

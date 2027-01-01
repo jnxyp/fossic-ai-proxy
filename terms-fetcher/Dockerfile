@@ -1,6 +1,7 @@
 FROM python:3.12-slim
 WORKDIR /app
-COPY requirements.txt .
+COPY terms-fetcher/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY *.py ./
+COPY starsector_glossary/*.py ./starsector_glossary/
+COPY terms-fetcher/*.py ./
 CMD ["python", "main.py"]

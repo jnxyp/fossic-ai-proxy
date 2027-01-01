@@ -440,7 +440,6 @@ def test_no_native_thoughts_on_miss_and_replay(api, stream, heartbeat):
     real.thinking_mode = "openai_effort" if heartbeat else "none"
     real.include_thoughts = False
     real.thinking_heartbeat = heartbeat
-    real.force_non_stream = not heartbeat
     main.response_cache.config.force_refresh_window_seconds = 0
     for index, mode in enumerate((stream, not stream)):
         response = request(payload(model=REAL, stream=mode))

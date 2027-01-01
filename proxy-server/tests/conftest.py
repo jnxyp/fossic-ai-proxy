@@ -5,7 +5,6 @@ import textwrap
 from pathlib import Path
 
 from glossary import Glossary, GlossaryTerm
-from cache import ResponseCache
 from config import (
     ApiKeyConfig,
     AppConfig,
@@ -27,13 +26,11 @@ def make_model(
     system_prompt: str = "You are a translator.",
     system_prompt_position: str = "system",
     glossary=None,
-    glossary_mode: str = "system_message",
     thinking_mode: str = "none",
     default_reasoning_effort: str | None = None,
     allowed_reasoning_efforts: tuple[str, ...] | None = None,
     max_tokens_field: str = "max_tokens",
     default_max_tokens: int | None = 16384,
-    force_non_stream: bool = False,
     include_thoughts: bool = False,
     thinking_heartbeat: bool = False,
     extra_body: dict | None = None,
@@ -47,13 +44,11 @@ def make_model(
         system_prompt=system_prompt,
         system_prompt_position=system_prompt_position,
         glossary=glossary,
-        glossary_mode=glossary_mode,
         thinking_mode=thinking_mode,
         default_reasoning_effort=default_reasoning_effort,
         allowed_reasoning_efforts=allowed_reasoning_efforts,
         max_tokens_field=max_tokens_field,
         default_max_tokens=default_max_tokens,
-        force_non_stream=force_non_stream,
         include_thoughts=include_thoughts,
         thinking_heartbeat=thinking_heartbeat,
         extra_body=dict(extra_body or {}),

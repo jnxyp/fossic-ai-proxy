@@ -1,109 +1,62 @@
 from __future__ import annotations
 
 import json
-import re
-from dataclasses import dataclass, field
+import sys
+from functools import lru_cache
 from pathlib import Path
 
 from logger import get_logger
 
+# Source checkout: sibling package. Docker: package under /app beside this file.
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from starsector_glossary import Glossary, GlossaryTerm, parse_terms  # noqa: E402
+
 log = get_logger()
-GLOSSARY_DIR = Path("glossary")
-
-
-@dataclass
-class GlossaryTerm:
-    english: str
-    chinese: str
-    notes: str
-    alternatives: list[str] = field(default_factory=list)
-    case_sensitive: bool = False
-
-    def all_forms(self) -> list[str]:
-        return [self.english] + self.alternatives
-
-
-class Glossary:
-    def __init__(self, terms: list[GlossaryTerm]):
-        self.terms = terms
-
-    def find_matches(self, text: str) -> list[GlossaryTerm]:
-        text_lower = text.lower()
-        matched = []
-        seen: set[str] = set()
-        for term in self.terms:
-            if term.english in seen:
-                continue
-            haystack = text if term.case_sensitive else text_lower
-            for form in term.all_forms():
-                if not form:
-                    continue
-                needle = form if term.case_sensitive else form.lower()
-                if re.search(r"\b" + re.escape(needle) + r"\b", haystack):
-                    matched.append(term)
-                    seen.add(term.english)
-                    break
-        return matched
-
-    def build_system_message(self, matches: list[GlossaryTerm]) -> str:
-        lines = ["以下是与当前原文可能相关的术语参考译法，请结合上下文判断含义是否符合，符合时采用对应译文：\n"]
-        for term in matches:
-            line = f"- {term.english} → {term.chinese}"
-            if term.notes:
-                line += f"（{term.notes}）"
-            lines.append(line)
-        return "\n".join(lines)
-
-
-def _parse_json(path: Path) -> Glossary:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    terms = []
-    for t in data.get("terms", []):
-        english = (t.get("term") or "").strip()
-        chinese = (t.get("translation") or "").strip()
-        if not english or not chinese:
-            continue
-        terms.append(GlossaryTerm(
-            english=english,
-            case_sensitive=t.get("caseSensitive", False),
-            chinese=chinese,
-            notes=(t.get("note") or "").strip(),
-            alternatives=[v.strip() for v in (t.get("variants") or []) if v.strip()],
-        ))
-    return Glossary(terms)
 
 
 class GlossaryLoader:
-    """
-    Wraps a JSON glossary file with mtime-based hot-reload.
-    Drop-in replacement for Glossary — exposes the same find_matches /
-    build_system_message interface so the rest of the code is unchanged.
-    """
+    def __init__(self, path: Path, *, virtual=False):
+        self.path = path
+        self.virtual = virtual
+        self.current = Glossary([])
+        self._stamp = None
 
-    def __init__(self, path: Path):
-        self._path = path
-        self._glossary: Glossary | None = None
-        self._mtime: float = -1.0
-
-    def _reload_if_needed(self) -> None:
+    def load(self):
         try:
-            mtime = self._path.stat().st_mtime
+            stat = self.path.stat()
+            stamp = stat.st_mtime_ns, stat.st_size, stat.st_ino
+            if stamp != self._stamp:
+                raw = self.path.read_bytes()
+                # Remember rejected generations too, so a bad file isn't parsed on every request.
+                self._stamp = stamp
+                terms = parse_terms(json.loads(raw), virtual=self.virtual, skip_blank=True)
+                if not terms:
+                    raise ValueError("空术语表")
+                self.current = Glossary(terms)
+                log.info(f"loaded glossary: {len(terms)} terms from {self.path}")
         except FileNotFoundError:
-            return
-        if mtime != self._mtime:
-            self._glossary = _parse_json(self._path)
-            self._mtime = mtime
-            log.info(f"loaded glossary: {len(self._glossary.terms)} terms from {self._path}")
+            pass
+        except (OSError, ValueError) as exc:
+            log.warning(f"keeping previous glossary: {self.path} ({type(exc).__name__})")
+        return self.current
 
     def find_matches(self, text: str) -> list[GlossaryTerm]:
-        self._reload_if_needed()
-        return self._glossary.find_matches(text) if self._glossary else []
+        return self.load().find_matches(text)
 
-    def build_system_message(self, matches: list[GlossaryTerm]) -> str:
-        if not self._glossary:
-            return ""
-        return self._glossary.build_system_message(matches)
+    build_system_message = staticmethod(Glossary.build_system_message)
 
 
-def make_glossary_loader(filename: str) -> GlossaryLoader:
-    return GlossaryLoader(GLOSSARY_DIR / filename)
+class LayeredGlossary:
+    def __init__(self, human: Path, virtual: Path | None = None):
+        self.human = GlossaryLoader(human)
+        self.virtual = GlossaryLoader(virtual, virtual=True) if virtual else None
+
+    def find_matches(self, text: str) -> list[GlossaryTerm]:
+        return self.human.load().find_matches(text, self.virtual.load() if self.virtual else None)
+
+    build_system_message = staticmethod(Glossary.build_system_message)
+
+
+@lru_cache
+def make_glossary_loader(directory: Path, filename: str, virtual: str | None = None) -> LayeredGlossary:
+    return LayeredGlossary(directory / filename, directory / virtual if virtual else None)

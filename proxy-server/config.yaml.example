@@ -7,12 +7,6 @@ upstreams:
     available_models:
       - qwen4-max
 
-  - id: aliyun-us
-    url: https://dashscope-us.aliyuncs.com/compatible-mode/v1/chat/completions
-    api_key: REPLACE_WITH_ALIYUN_US_API_KEY
-    available_models:
-      - qwen-mt-plus
-
   - id: zhipu-intl
     url: https://api.z.ai/api/paas/v4/chat/completions
     api_key: REPLACE_WITH_ZHIPU_INTL_API_KEY
@@ -64,28 +58,11 @@ models:
     system_prompt_file: starsector-zh.txt
     system_prompt_position: user_prefix
     glossary_file: starsector-terms.json
+    virtual_glossary_file: starsector-entities.json
     thinking_mode: qwen
     default_reasoning_effort: high
     max_tokens_field: max_tokens
     default_max_tokens: 16384
-
-  - id: qwen-mt-plus
-    upstream_id: aliyun-us
-    upstream_model: qwen-mt-plus
-    owned_by: alibaba
-    glossary_file: starsector-terms.json
-    glossary_mode: translation_options
-    thinking_mode: none
-    force_non_stream: true
-    extra_body:
-      translation_options:
-        source_lang: English
-        target_lang: Chinese
-        domains: >-
-          Science fiction strategy game set in a far-future space opera universe.
-          Content includes starship combat, fleet management, interstellar trade,
-          colonization, and military campaigns. Terminology spans spacecraft
-          components, weapon systems, faction names, pilot jargon, and game mechanics.
 
   - id: glm-5.4
     upstream_id: zhipu-intl
@@ -93,6 +70,7 @@ models:
     owned_by: zhipu
     system_prompt_file: starsector-zh.txt
     glossary_file: starsector-terms.json
+    virtual_glossary_file: starsector-entities.json
     thinking_mode: glm_always_on
     default_reasoning_effort: high
     max_tokens_field: max_tokens
@@ -105,6 +83,7 @@ models:
     system_prompt_file: starsector-zh.txt
     system_prompt_position: user_prefix
     glossary_file: starsector-terms.json
+    virtual_glossary_file: starsector-entities.json
     thinking_mode: deepseek
     default_reasoning_effort: high
     max_tokens_field: max_tokens
@@ -116,6 +95,7 @@ models:
     owned_by: openai
     system_prompt_file: starsector-zh.txt
     glossary_file: starsector-terms.json
+    virtual_glossary_file: starsector-entities.json
     thinking_mode: openai_effort
     default_reasoning_effort: high
     max_tokens_field: max_completion_tokens
@@ -128,6 +108,7 @@ models:
     owned_by: google
     system_prompt_file: starsector-zh.txt
     glossary_file: starsector-terms.json
+    virtual_glossary_file: starsector-entities.json
     thinking_mode: gemini_effort
     allowed_reasoning_efforts: [low, medium, high, xhigh]
     default_reasoning_effort: medium
@@ -141,6 +122,7 @@ models:
     owned_by: google
     system_prompt_file: starsector-zh.txt
     glossary_file: starsector-terms.json
+    virtual_glossary_file: starsector-entities.json
     thinking_mode: gemini_effort
     allowed_reasoning_efforts: [low, medium, high]
     default_reasoning_effort: low
@@ -154,6 +136,7 @@ models:
     owned_by: moonshot
     system_prompt_file: starsector-zh.txt
     glossary_file: starsector-terms.json
+    virtual_glossary_file: starsector-entities.json
     thinking_mode: kimi_effort
     default_reasoning_effort: high
     max_tokens_field: max_tokens

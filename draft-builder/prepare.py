@@ -3,46 +3,33 @@
 import heapq
 import itertools
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 
 from common import PROMPT, VERSION, digest, field_key, read, require, save
 
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from starsector_glossary import Glossary as Index, parse_terms  # noqa: E402
+from starsector_glossary.entities import FILENAME, from_repo  # noqa: E402
 
-class Glossary:
+
+class Glossary(Index):
+    """Only the manual glossary is eligible for highlight bindings."""
+
     def __init__(self, terms):
-        self.items = []
-        self.names = {}
-        self.index = defaultdict(set)
-        for t in terms:
-            names = list(dict.fromkeys(x.strip() for x in [t["term"], *t.get("variants", [])]))
-            sensitive = t.get("caseSensitive", False)
-            for name in names:
-                require(name and t["translation"].strip(), "术语或译名为空")
-                key = (name if sensitive else name.casefold(), sensitive)
-                require(
-                    self.names.setdefault(key, t["translation"]) == t["translation"], f"术语冲突: {name}"
-                )
-                first = re.search(r"\w+", name)
-                self.index[first[0].casefold() if first else ""].add(len(self.items))
-            pattern = re.compile(
-                r"(?<!\w)(?:" + "|".join(map(re.escape, names)) + r")(?!\w)",
-                0 if sensitive else re.IGNORECASE,
-            )
-            self.items.append(
-                (pattern, " / ".join(names) + "：" + t["translation"] + " " + t.get("note", ""))
-            )
+        super().__init__(parse_terms({"terms": terms}))
 
     def match(self, text):
-        hits = set(self.index[""])
-        for word in re.findall(r"\w+", text):
-            hits.update(self.index.get(word.casefold(), ()))
-        return list(
-            dict.fromkeys(self.items[i][1] for i in sorted(hits) if self.items[i][0].search(text))
-        )
+        return [term.describe("：") for term in self.find_matches(text)]
 
-    def target(self, text):
-        return self.names.get((text, True), self.names.get((text.casefold(), False)))
+
+def freeze_entities(run, repo, source=None):
+    data = read(source) if source else from_repo(repo)
+    parse_terms(data, virtual=True)
+    path = run / FILENAME
+    save(path, data)
+    return path
 
 
 def clean(script):
@@ -186,7 +173,7 @@ def references(batch, slots, blind, hops):
     return parts, rolling
 
 
-def task(batch, name, blind, hops, terms):
+def task(batch, name, blind, hops, terms, entities):
     slots = batch.units[name]
     sid = slots[0]["scene_id"]
     c = batch.contexts[sid]
@@ -209,11 +196,20 @@ def task(batch, name, blind, hops, terms):
         lines.append(f"前置：{p['mission']} · {p['variable']} · {p['stages']}")
     for voice in prepared["scope"][0]["voices"]:
         lines.append(f"{voice['slot']} · {voice['name']} · {voice['evidence']}")
+    matches = terms.find_matches("\n".join(s["original"] for s in slots), entities)
     lines += [
         "## 前情和对照（只读）",
         *refs,
-        "## 本章人工术语（只读）",
-        *terms.match("\n".join(s["original"] for s in slots)),
+        "## 本单元术语（只读）",
+        *(t.describe("：") for t in matches if not t.virtual),
+    ]
+    if any(t.virtual for t in matches):
+        lines += [
+            "## 虚拟实体术语（只读）",
+            "仅在原文确指下列游戏实体时采用，普通词义、人名、地名和职衔不套用。",
+            *(t.describe("：") for t in matches if t.virtual),
+        ]
+    lines += [
         "## 分支剧本",
         clean(prepared["script"]),
         "## 待译清单",
@@ -241,11 +237,14 @@ def plan(batch, options, run, *, write):
     unknown = (set(options["missions"]) | set(options["blind"])) - known
     require(not unknown, f"未知任务线: {sorted(unknown)}")
     terms = Glossary(read(Path(options["glossary"]))["terms"])
+    entities = None
+    if options.get("entities"):
+        entities = Index(parse_terms(read(Path(options["entities"])), virtual=True))
     order = schedule(batch, options["missions"], options["units"])
     jobs = {}
     names = {}
     for name, deps in order:
-        job, body = task(batch, name, set(options["blind"]), options["hops"], terms)
+        job, body = task(batch, name, set(options["blind"]), options["hops"], terms, entities)
         uid = digest(name)[:16]
         names[name] = uid
         job["depends"] = [names[n] for n in deps]
