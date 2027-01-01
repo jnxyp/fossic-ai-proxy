@@ -4,7 +4,7 @@
 
 ## 准备与领批
 
-准备时将 [v4 提示词](prompts/story-batch-v4.txt) 写入运行清单。剧本头部的场景名仅供开发定位，不直接照搬进选项或台词。
+准备时将 [v4 提示词](prompts/story-batch-v4.txt) 写入运行清单。场景名仅在顶部标注，供开发定位。只读依据和前情按需展示，本轮上游译文置于术语和剧本之前。下游公共正文排在分支之后，勿提前透露给玩家选项。待译清单收在文末。
 
 同批 `rules.workpack.zip`、`rules.clustered.csv` 和 `rules.analysis.jsonl` 放在 `workpack/`，或指定 `--inputs`。默认从同级检出的 `Starsector-Localization-CN` 和 `starsector-rules-analyzer` 读取快照及可信 `review.py`，可用 `--repo`、`--review` 覆盖。只用本机可信的任务目录。
 
@@ -35,6 +35,19 @@ T3 调度器按 `ready` 返回的顺序分发，每个 ID 同时只派一次。�
 ```powershell
 & $py -B -X utf8 builder.py api runs/pilot <id> --endpoint $endpoint --max-tokens 32768
 ```
+
+## 按需润色
+
+```powershell
+& $py -B -X utf8 builder.py prepare-polish runs/pilot runs/polish
+& $py -B -X utf8 builder.py ready runs/polish
+& $py -B -X utf8 builder.py validate-unit runs/polish <id>
+& $py -B -X utf8 builder.py verify runs/polish --release polish-01
+```
+
+指定独立空目录，默认润色初译清单中的全部单元；可用 `--units` 选取完整单元路径，所选初译须通过自检。按[润色提示词](prompts/story-polish-v2.txt)审校英文块下的初译与注记，提交每个槽位的完整终稿。`note` 留空或仅含空白时，验收自动沿用初译注记，不改写交稿文件；补充疑点时请保留原注记。
+
+保留初译目录及其固定实体表。润色目录的 `verify` 回读初译检查点，核对来源并重建所选任务，随后执行与初译相同的完整门禁。仅打包本轮合格字段，不混入未选单元。初译变更后请用新目录重新准备。
 
 ## 验收与发布
 
