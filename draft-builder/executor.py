@@ -38,6 +38,7 @@ def validate(slots, data):
         note = row["note"]
         require(key in expected and key not in seen and text.strip(), f"未知、重复或空译: {key}")
         (text + note).encode("utf-8")
+        require("…" not in text, f"禁用中文省略号，请用 ...: {key}")
         src = expected[key]["original"]
         tokens = json.loads(expected[key]["tokens"])
         require(Counter(tokens) == Counter(placeholders(text, tokens)), f"变量不符: {key}")
