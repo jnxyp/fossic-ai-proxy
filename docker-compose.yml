@@ -2,7 +2,9 @@ name: fossic-ai-proxy
 
 services:
   proxy-server:
-    build: ./proxy-server
+    build:
+      context: .
+      dockerfile: proxy-server/Dockerfile
     ports:
       - "18080:18080"
     volumes:
@@ -14,7 +16,14 @@ services:
     restart: unless-stopped
 
   terms-fetcher:
-    build: ./terms-fetcher
+    environment:
+      - ENTITIES_ENABLED
+      - ENTITIES_REPO
+      - ENTITIES_BRANCH
+      - ENTITIES_OUTPUT
+    build:
+      context: .
+      dockerfile: terms-fetcher/Dockerfile
     volumes:
       - ./terms-fetcher/config.yaml:/app/config.yaml:ro
       - ./proxy-server/glossary:/app/glossary

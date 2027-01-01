@@ -15,7 +15,7 @@ import publish
 import verify
 from common import FILES, ROOT, VERSION, field_key, project, read, rows, save, splice
 from executor import collect, validate
-from prepare import Glossary, clean, plan, schedule
+from prepare import Glossary, clean, freeze_entities, plan, schedule
 from verify import highlights
 
 
@@ -282,8 +282,36 @@ def test_highlights_and_order():
             rebuild(t)
 
 
+def entity_source(tmp_path):
+    source = tmp_path / "provided.json"
+    save(source, {"schema": "starsector-entities-v1", "terms": [
+        {"term": "Wolf (P)", "translation": "狼 (P)", "note": "[船级] 限舰船"},
+        {"term": "Threat", "translation": "危险", "note": "[武器] 限武器"},
+    ]})
+    return source
+
+
+def test_frozen_entity_hints_only_for_selected_slots(scene, tmp_path):
+    batch, options = scene
+    source = entity_source(tmp_path)
+    frozen = freeze_entities(tmp_path, tmp_path / "unused", source)
+    options["entities"] = str(frozen)
+    save(source, {})
+    batch.slots["a.text"]["original"] = "Threat Wolf (P)"
+    manifest = plan(batch, options, tmp_path, write=True)
+    for job in manifest["jobs"].values():
+        text = (tmp_path / job["input"]).read_text(encoding="utf-8")
+        assert "## 本单元术语（只读）" in text and "Threat：威胁" in text and "危险" not in text
+        if job["unit"] == "a.csv":
+            assert "## 虚拟实体术语（只读）" in text and "狼 (P)（[船级] 限舰船）" in text
+        else:
+            assert "## 虚拟实体术语" not in text
+    assert manifest == plan(batch, options, tmp_path, write=False)
+
+
 def test_pack_isolates_group_rechecks_and_loads(scene, tmp_path, monkeypatch):
     batch, options = scene
+    options["entities"] = str(entity_source(tmp_path))
     m = plan(batch, options, tmp_path, write=True)
     a, d = collect(tmp_path, m, issue=True)[2]
     out = result("a.text", "主文")
@@ -305,6 +333,7 @@ def test_pack_isolates_group_rechecks_and_loads(scene, tmp_path, monkeypatch):
     assert read(Path(d["checkpoint"]))["usage"]["total_tokens"] == 123
 
     def assemble(b, rid, tx, terms):
+        assert terms.target("Threat") == "威胁" and terms.target("Wolf (P)") is None
         return {
             field_key(b.rules[rid], s["field"]): splice(b.rules[rid][s["field"]], [s], tx)
             for s in b.units[rid + ".csv"]

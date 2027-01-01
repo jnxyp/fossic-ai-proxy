@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from unittest.mock import patch
 
 import httpx
@@ -87,7 +86,6 @@ def test_cache_hit_across_keys_and_stream_modes(tmp_path, monkeypatch):
         model,
         reasoning_effort,
         client_stream,
-        include_usage,
         on_complete=None,
         cache_status="MISS",
         refresh_window_seconds=120,
@@ -141,7 +139,6 @@ def test_same_ip_repeat_within_window_forces_refresh_and_updates_cache(tmp_path,
         model,
         reasoning_effort,
         client_stream,
-        include_usage,
         on_complete=None,
         cache_status="MISS",
         refresh_window_seconds=120,
@@ -195,7 +192,6 @@ def test_cache_invalidates_when_glossary_or_reasoning_changes(tmp_path, monkeypa
         model,
         reasoning_effort,
         client_stream,
-        include_usage,
         on_complete=None,
         cache_status="MISS",
         refresh_window_seconds=120,

@@ -1,13 +1,12 @@
 # 模型与路由（v2）
 
-所有有效 API Key 权限一致，均可通过 `GET /v1/models`（或别名 `GET /models`）获取全部可用模型，并通过 `POST /v1/chat/completions` 的 `model` 字段显式选择。已移除多租户分 Key 路由、自动升级机制及 Claude 上游。
+所有有效 API Key 权限一致，均可通过 `GET /v1/models`（或别名 `GET /models`）获取全部可用模型，并通过 `POST /v1/chat/completions` 的 `model` 字段显式选择。
 
-## 当前模型清单（2026-12-26 实测通过）
+## 当前模型清单
 
 | 模型 ID | 上游 ID | 协议 / 端点 | `thinking_mode` | 支持的 `reasoning_effort` | 默认档位 | 备注 |
 |---|---|---|---|---|---|---|
 | `qwen4-max` | `aliyun-sig` | OpenAI 兼容 | `qwen` | `none`, `low`, `high`, `xhigh` | `high` | `none` 映射为 `enable_thinking=false`；`user_prefix` 注入 |
-| `qwen-mt-plus` | `aliyun-us` | OpenAI 兼容 | `none` | 无（忽略思考参数） | 无 | `translation_options` 注入术语；原生流式会返回累积全文，启用 `force_non_stream: true` 转 SSE |
 | `glm-5.4` | `zhipu-intl` | OpenAI 兼容 | `glm_always_on` | `low`, `high`, `max` | `high` | 上游强制思考，不支持 `none` |
 | `deepseek-flash` | `deepseek-cn` | OpenAI 兼容 | `deepseek` | `none`, `low`, `high`, `max` | `high` | `none` → `thinking.type=disabled`，其余 → `enabled` + `reasoning_effort` |
 | `gpt-6.3-astra` | `openai-main` | OpenAI Chat Completions | `openai_effort` | `low`, `medium`, `high`, `xhigh` | `high` | 不支持 `none`；使用 `max_completion_tokens`；启用 `thinking_heartbeat: true`（等待首字期间每秒发送 `.` 心跳，不写入缓存） |

@@ -199,10 +199,9 @@ def _build_completion_json(
     finish_reason: str,
     usage: dict | None,
     meta_prefix: str,
-    response_id: str | None = None,
 ) -> dict:
     data: dict = {
-        "id": response_id or f"chatcmpl-proxy-{int(time.time() * 1000)}",
+        "id": f"chatcmpl-proxy-{int(time.time() * 1000)}",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model_id,
@@ -229,9 +228,8 @@ def _build_synthetic_sse_stream(
     usage: dict | None,
     meta_prefix: str,
     include_usage: bool,
-    response_id: str | None = None,
 ):
-    rid = response_id or f"chatcmpl-proxy-{int(time.time() * 1000)}"
+    rid = f"chatcmpl-proxy-{int(time.time() * 1000)}"
     created = int(time.time())
 
     async def gen():
@@ -329,7 +327,6 @@ async def forward(
     model: ModelConfig,
     reasoning_effort: str | None,
     client_stream: bool,
-    include_usage: bool,
     on_complete: Callable[[str, str, str | None, dict | None, bool, int], None] | None = None,
     cache_status: str = "MISS",
     refresh_window_seconds: int = 120,
@@ -346,9 +343,7 @@ async def forward(
     }
     meta = format_miss_meta(model, reasoning_effort, cache_status, refresh_window_seconds, notice)
     resp_headers = {"X-Cache": cache_status}
-    use_non_stream = (not client_stream) or model.force_non_stream
-
-    if use_non_stream:
+    if not client_stream:
         body_to_send = {k: v for k, v in upstream_body.items() if k != "stream_options"}
         body_to_send["stream"] = False
         try:
@@ -376,7 +371,6 @@ async def forward(
                     )
             finish_reason = choice.get("finish_reason") or "stop"
             usage = data.get("usage")
-            rid = data.get("id")
         except Exception as exc:
             raise OpenAIHTTPError(502, f"Invalid upstream JSON response: {exc}", "upstream_error")
 
@@ -385,22 +379,6 @@ async def forward(
 
         if not reasoning_content and model.needs_thinking_notice:
             reasoning_content = _NO_THOUGHTS
-        if client_stream:
-            return StreamingResponse(
-                _build_synthetic_sse_stream(
-                    model_id=model.id,
-                    content=content,
-                    reasoning_content=reasoning_content,
-                    finish_reason=finish_reason,
-                    usage=usage,
-                    meta_prefix=meta,
-                    include_usage=include_usage,
-                    response_id=rid,
-                ),
-                media_type="text/event-stream",
-                headers=resp_headers,
-            )
-
         data["model"] = model.id
         if "choices" in data and data["choices"]:
             msg = data["choices"][0].setdefault("message", {})

@@ -87,25 +87,15 @@ def inject(body: dict, model: ModelConfig, limits: LimitsConfig) -> tuple[dict, 
     messages = [dict(m) for m in raw_messages if m.get("role") != "system"]
 
     glossary_system_text: str | None = None
-    glossary_terms: list[dict] | None = None
     if model.glossary:
-        user_text = " ".join(
+        user_text = "\n".join(
             m["content"]
             for m in messages
             if m.get("role") == "user" and isinstance(m.get("content"), str)
         )
         matches = model.glossary.find_matches(user_text)
         if matches:
-            if model.glossary_mode == "translation_options":
-                seen: set[str] = set()
-                glossary_terms = []
-                for term in matches:
-                    for form in term.all_forms():
-                        if form not in seen:
-                            glossary_terms.append({"source": form, "target": term.chinese})
-                            seen.add(form)
-            else:
-                glossary_system_text = model.glossary.build_system_message(matches)
+            glossary_system_text = model.glossary.build_system_message(matches)
 
     if model.system_prompt_position == "user_prefix":
         parts = [p for p in (model.system_prompt, glossary_system_text) if p]
@@ -126,19 +116,7 @@ def inject(body: dict, model: ModelConfig, limits: LimitsConfig) -> tuple[dict, 
     result = {k: v for k, v in body.items() if k not in excluded}
 
     # Merge static extra_body defaults (model config wins on conflicts)
-    for k, v in model.extra_body.items():
-        if k == "translation_options" and isinstance(v, dict):
-            merged_to = dict(result.get("translation_options") or {})
-            merged_to.update(v)
-            result["translation_options"] = merged_to
-        else:
-            result[k] = v
-
-    if glossary_terms is not None:
-        result["translation_options"] = {
-            **dict(result.get("translation_options") or {}),
-            "terms": glossary_terms,
-        }
+    result.update(model.extra_body)
 
     # Normalize and enforce hard cap on max_tokens vs max_completion_tokens
     other_tokens_field = (

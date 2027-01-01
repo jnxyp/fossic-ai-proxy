@@ -1,0 +1,6 @@
+**
+!starsector_glossary/*.py
+!proxy-server/*.py
+!proxy-server/requirements.txt
+!terms-fetcher/*.py
+!terms-fetcher/requirements.txt

@@ -71,7 +71,7 @@ def test_non_stream_forward_prepends_meta_and_calls_callback():
 
     async def run():
         with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(post_resp=resp)):
-            out = await proxy.forward({"model": "qwen4-max", "messages": []}, model, "low", False, False, on_complete)
+            out = await proxy.forward({"model": "qwen4-max", "messages": []}, model, "low", False, on_complete)
         return out
 
     out = asyncio.run(run())
@@ -102,7 +102,7 @@ def test_stream_forward_accumulates_and_forwards():
 
     async def run():
         with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(stream_resp=FakeStreamResponse(lines))):
-            resp = await proxy.forward({"model": "deepseek-flash", "messages": []}, model, "low", True, False, on_complete)
+            resp = await proxy.forward({"model": "deepseek-flash", "messages": []}, model, "low", True, on_complete)
             chunks = [c async for c in resp.body_iterator]
         return chunks
 
@@ -121,7 +121,7 @@ def test_upstream_error_mapped_to_openai_error():
 
     async def run():
         with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(post_resp=resp)):
-            await proxy.forward({"model": "m", "messages": []}, model, "low", False, False)
+            await proxy.forward({"model": "m", "messages": []}, model, "low", False)
 
     with pytest.raises(OpenAIHTTPError) as exc:
         asyncio.run(run())
@@ -175,7 +175,7 @@ def test_non_stream_gemini_extracts_thought_into_reasoning_content():
 
     async def run():
         with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(post_resp=resp)):
-            return await proxy.forward({"model": "gemini-4-neon", "messages": []}, model, "medium", False, False, on_complete)
+            return await proxy.forward({"model": "gemini-4-neon", "messages": []}, model, "medium", False, on_complete)
 
     out = asyncio.run(run())
     body = json.loads(out.body)
@@ -212,7 +212,7 @@ def test_stream_thinking_heartbeat_emits_dots_without_polluting_cache(native):
 
     async def run():
         with patch.object(httpx, "AsyncClient", return_value=FakeAsyncClient(stream_resp=SlowStreamResponse())):
-            resp = await proxy.forward({"model": "gpt-6.3-astra", "messages": []}, model, "high", True, False, on_complete)
+            resp = await proxy.forward({"model": "gpt-6.3-astra", "messages": []}, model, "high", True, on_complete)
             return [c async for c in resp.body_iterator]
 
     chunks = asyncio.run(run())

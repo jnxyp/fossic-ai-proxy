@@ -58,24 +58,6 @@ def test_user_prefix_and_glossary():
     assert "Flux → 幅能（资源）" in body["messages"][0]["content"]
 
 
-def test_translation_options_glossary_injection():
-    loader = DummyLoader([GlossaryTerm("Flux", "幅能", "", ["fluxes"])])
-    model = make_model(
-        system_prompt="",
-        glossary=loader,
-        glossary_mode="translation_options",
-        extra_body={"translation_options": {"source_lang": "English", "target_lang": "Chinese"}},
-    )
-    body, _ = inject(
-        {"model": "m", "messages": [{"role": "user", "content": "Flux is critical."}]},
-        model,
-        LimitsConfig(),
-    )
-    assert body["translation_options"]["source_lang"] == "English"
-    assert {"source": "Flux", "target": "幅能"} in body["translation_options"]["terms"]
-    assert {"source": "fluxes", "target": "幅能"} in body["translation_options"]["terms"]
-
-
 def test_max_completion_tokens_normalization():
     model = make_model(max_tokens_field="max_completion_tokens", default_max_tokens=16384)
     body, _ = inject(

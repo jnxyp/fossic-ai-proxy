@@ -102,7 +102,6 @@ def test_example_config_is_valid():
     assert set(cfg.models.keys()) == {
         "starsector-story-draft",
         "qwen4-max",
-        "qwen-mt-plus",
         "glm-5.4",
         "deepseek-flash",
         "gpt-6.3-astra",
@@ -110,19 +109,21 @@ def test_example_config_is_valid():
         "gemini-4-carbon",
         "kimi-k3.1-pro",
     }
-    assert "anthropic-main" not in cfg.upstreams
+    assert set(cfg.upstreams) == {m.upstream_id for m in cfg.models.values() if m.kind == "upstream"}
     assert cfg.log_level == "info"
     assert cfg.cache.ttl_seconds == 0
     assert cfg.cache.max_entries == 0
     assert cfg.cache.force_refresh_window_seconds == 120
     expected_defaults = {
         "starsector-story-draft": None,
-        "qwen-mt-plus": None,
         "gemini-4-carbon": "low",
         "gemini-4-neon": "medium",
     }
     for mid, model in cfg.models.items():
         assert model.default_reasoning_effort == expected_defaults.get(mid, "high")
+        if model.kind == "upstream":
+            assert model.glossary.human.path.name == "starsector-terms.json"
+            assert model.glossary.virtual.path.name == "starsector-entities.json"
 
 
 def test_cache_defaults_never_expire(tmp_path):
