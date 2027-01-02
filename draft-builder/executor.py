@@ -45,8 +45,14 @@ def validate(slots, data):
         require(
             not re.search("[“”]", text) and text.count('"') == project_quotes(src), f"直引号不符: {key}"
         )
-        for pattern in (r"\r\n|\r|\n", r"\\."):
-            require(re.findall(pattern, src) == re.findall(pattern, text), f"换行或转义不符: {key}")
+        newlines = r"\r\n|\r|\n"
+        # Vanilla escapes apostrophes in contractions such as can\'t.
+        escapes = [e for e in re.findall(r"\\.", src) if e != r"\'"]
+        require(
+            re.findall(newlines, src) == re.findall(newlines, text)
+            and escapes == re.findall(r"\\.", text),
+            f"换行或转义不符: {key}",
+        )
         # Preserve the raw output for receipt checks; only the effective answer inherits.
         if not note.strip() and expected[key].get("initial_note"):
             row = dict(row, note=expected[key]["initial_note"])
