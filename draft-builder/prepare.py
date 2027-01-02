@@ -328,7 +328,7 @@ def plan(batch, options, run, *, write, pass1=None):
         if write:
             save(run / job["input"], body)
         jobs[uid] = job
-    prompt = PROMPT if pass1 is None else PROMPT.with_name("story-polish-v2.txt")
+    prompt = PROMPT if pass1 is None else PROMPT.with_name("story-polish-v3.txt")
     return {
         "schema": "draft-run-v1",
         "project_id": 3489,

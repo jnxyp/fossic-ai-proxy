@@ -157,12 +157,16 @@ def test_prompt_v4_and_scene_header(scene, tmp_path, rid, title):
 def test_story_prompts():
     first, second = [
         (ROOT / "prompts" / name).read_bytes().decode("utf-8")
-        for name in ("story-batch-v4.txt", "story-polish-v2.txt")
+        for name in ("story-batch-v4.txt", "story-polish-v3.txt")
     ]
     for prompt in (first, second):
         assert not prompt.startswith("\ufeff")
         assert "..." in prompt.split("省略号", 1)[1].split("。", 1)[0]
-        assert "弯双引号（“”）" in prompt and "$变量" in prompt and "空格" in prompt
+        assert prompt.count("…") == 2 and "禁用 ……" in prompt
+        assert "弯引号（“”‘’）" in prompt and "$变量" in prompt and "%s" in prompt
+        assert '说道："如此甚好。"' in prompt and '"啊，" 他笑了笑。' in prompt
+        assert '"你 —— 什么？"' in prompt and "典范-级" in prompt
+        assert "庄重疏离感" in prompt
     for rule in (
         "不擅自给未敲定事项定性",
         "按中文搭配自然融入",
@@ -173,6 +177,7 @@ def test_story_prompts():
         "修饰与时空挂靠",
     ):
         assert rule in first
+    assert "才拆句" in second and "语气切换" in second and "直接保留" in second
     assert "初译附带 note" in second and "不得清空" in second
 
 
@@ -565,7 +570,7 @@ def test_prepare_polish_cli_and_verify(scene, tmp_path, monkeypatch, capsys):
     assert cli("prepare-polish", first, second, "--units", "a.csv")["units"] == 1
     (b,) = cli("ready", second)["ready"]
     text = Path(b["task"]).read_bytes().decode("utf-8")
-    assert text.startswith((ROOT / "prompts/story-polish-v2.txt").read_text(encoding="utf-8"))
+    assert text.startswith((ROOT / "prompts/story-polish-v3.txt").read_text(encoding="utf-8"))
     assert "只翻译标有" not in text and text.count("**待审初译（Pass 1）**") == 2
     assert text.count("**初译注记（Pass 1，默认继承）**") == 1
     assert text.index("Threat a") < text.index("初译正文") < text.index("复核指代") < text.index("Go")
