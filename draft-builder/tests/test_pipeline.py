@@ -350,6 +350,20 @@ def test_reject_malformed_translation(text):
     assert validate([s], result("x", "$ship到达"))
 
 
+def test_validate_drops_source_escaped_apostrophe():
+    slots = [slot("s", r"You can\'t say \"no\".\n")]
+    assert validate(slots, result("s", r"你不能说\"不\"。\n"))
+
+
+@pytest.mark.parametrize(
+    "text", [r"你不能说\'\"不\"。\n", r'你不能说"不"。\n', r"你不能说\"不\"。"]
+)
+def test_validate_rejects_changed_escapes(text):
+    slots = [slot("s", r"You cannot say \"no\".\n")]
+    with pytest.raises(ValueError, match="换行或转义不符: s"):
+        validate(slots, result("s", text))
+
+
 @pytest.mark.parametrize(
     "reason,content", [("length", "{}"), (None, "{}"), ("stop", "  "), ("stop", "bad json")]
 )
